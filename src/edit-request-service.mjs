@@ -276,56 +276,74 @@ export function createEditRequestService({
       community: place.community,
       note: `飞书申请 #${request.id}（${request.requesterName || "外勤"}）`
     });
-    await ensurePlaceAssignments();
+    try {
+      await ensurePlaceAssignments();
+    } catch (error) {
+      log(`[edit-request] 单户归属重算失败：${error?.message || error}`);
+    }
     return { finalValue: place.label, result: `已把 ${request.username || "该户"} 的归属由“${request.previousValue || "未归村"}”改为“${place.label}”` };
   }
 
+  const decidingTokens = new Set();
+
   /**
-   * 审批：只有指定的审批人可以处理。approve=true 时按 value（审批人可在卡片上改）修改资料。
-   * 返回 { status: forbidden | not-found | already | conflict | approved | rejected, request, message }。
+   * 审批：飞书端只有指定的审批人可以处理；桌面端（fromDesktop=true）经本机管理接口鉴权后可按 id 审批。
+   * approve=true 时按 value（审批人可在卡片或桌面端修改）修改资料。
+   * 返回 { status: forbidden | not-found | already | conflict | invalid | approved | rejected, request, message }。
    */
-  async function decide({ token, operator = {}, approve, value } = {}) {
-    const request = await getEditRequest({ token });
+  async function decide({ id, token, operator = {}, approve, value, fromDesktop = false } = {}) {
+    const request = await getEditRequest(token ? { token } : { id });
     if (!request) return { status: "not-found", message: "这条申请不存在。" };
+    const effectiveToken = request.token;
     const approver = await getEditApprover();
-    if (!approver || approver.openId !== operator.openId) {
+    if (!fromDesktop && (!approver || approver.openId !== operator.openId)) {
       return { status: "forbidden", request, message: "只有指定的资料修改审批人可以处理这条申请。" };
     }
     if (request.status !== "pending") return { status: "already", request, message: "这条申请已经处理过了。" };
-    const decidedAt = now().toISOString();
-    if (!approve) {
+    if (decidingTokens.has(effectiveToken)) return { status: "already", request, message: "这条申请正在处理中，请勿重复操作。" };
+    decidingTokens.add(effectiveToken);
+    try {
+      const approverOpenId = fromDesktop ? (approver?.openId || "") : String(operator.openId || "");
+      const approverName = fromDesktop
+        ? (operator.name || approver?.name || "桌面管理员")
+        : (operator.name || approver.name);
+      const decidedAt = now().toISOString();
+      if (!approve) {
+        const decided = await decideEditRequest({
+          token: effectiveToken, status: "rejected", approverOpenId, approverName,
+          result: "已驳回", decidedAt
+        });
+        return decided
+          ? { status: "rejected", request: decided, message: "已驳回。" }
+          : { status: "already", request: await getEditRequest({ token: effectiveToken }), message: "这条申请已经处理过了。" };
+      }
+      let applied;
+      try {
+        applied = await apply(request, value === undefined || value === null || String(value).trim() === "" ? request.proposedValue : value);
+      } catch (error) {
+        return { status: "invalid", request, message: error?.message || "修改失败。" };
+      }
+      if (applied.conflict) {
+        const placeKind = request.kind === "place" || request.kind === "row-place";
+        const updated = placeKind && !applied.missingRow ? await updateEditRequestPrevious({ token: effectiveToken, previousValue: applied.current }) : request;
+        return {
+          status: "conflict",
+          request: updated || request,
+          message: placeKind && !applied.missingRow
+            ? `原值已变为“${applied.current || (request.kind === "row-place" ? "未指定" : "未归村")}”，请确认后再同意。`
+            : "PON 台账里这一行的一级地址已经被改过，无法按原值修改，请在桌面版核对后再处理。"
+        };
+      }
       const decided = await decideEditRequest({
-        token, status: "rejected", approverOpenId: operator.openId, approverName: operator.name || approver.name,
-        result: "已驳回", decidedAt
+        token: effectiveToken, status: "approved", finalValue: applied.finalValue, approverOpenId,
+        approverName, result: applied.result, decidedAt
       });
       return decided
-        ? { status: "rejected", request: decided, message: "已驳回。" }
-        : { status: "already", request: await getEditRequest({ token }), message: "这条申请已经处理过了。" };
+        ? { status: "approved", request: decided, message: applied.result }
+        : { status: "already", request: await getEditRequest({ token: effectiveToken }), message: "这条申请已经处理过了。" };
+    } finally {
+      decidingTokens.delete(effectiveToken);
     }
-    let applied;
-    try {
-      applied = await apply(request, value === undefined || value === null || String(value).trim() === "" ? request.proposedValue : value);
-    } catch (error) {
-      return { status: "invalid", request, message: error?.message || "修改失败。" };
-    }
-    if (applied.conflict) {
-      const placeKind = request.kind === "place" || request.kind === "row-place";
-      const updated = placeKind && !applied.missingRow ? await updateEditRequestPrevious({ token, previousValue: applied.current }) : request;
-      return {
-        status: "conflict",
-        request: updated || request,
-        message: placeKind && !applied.missingRow
-          ? `原值已变为“${applied.current || (request.kind === "row-place" ? "未指定" : "未归村")}”，请确认后再同意。`
-          : "PON 台账里这一行的一级地址已经被改过，无法按原值修改，请在桌面版核对后再处理。"
-      };
-    }
-    const decided = await decideEditRequest({
-      token, status: "approved", finalValue: applied.finalValue, approverOpenId: operator.openId,
-      approverName: operator.name || approver.name, result: applied.result, decidedAt
-    });
-    return decided
-      ? { status: "approved", request: decided, message: applied.result }
-      : { status: "already", request: await getEditRequest({ token }), message: "这条申请已经处理过了。" };
   }
 
   return Object.freeze({ onuFormContext, ponFormContext, findPonRows, submit, decide, approver: () => getEditApprover() });

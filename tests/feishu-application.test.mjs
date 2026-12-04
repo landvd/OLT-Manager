@@ -768,8 +768,9 @@ test("long optical callbacks update the original card with progress and final re
   });
   assert.equal(primary.kind, "pon-detail");
   assert.equal(replies.at(-2)[1].kind, "onu-primary-address-loading");
+  assert.equal(replies.at(-2)[2], undefined);
   assert.equal(replies.at(-1)[1].kind, "pon-detail");
-  assert.deepEqual(replies.at(-1)[2], { messageId: "mid-primary", replaceOriginal: true });
+  assert.equal(replies.at(-1)[2], undefined);
 });
 
 test("ONU history callback rejects cross-chat and expiry", async () => {

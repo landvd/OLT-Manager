@@ -109,5 +109,5 @@ test("多户抽测：只有个别用户变差判为用户侧原因，不要求�
   assert.equal(summary.abnormalCount, 0);
   assert.equal(summary.userSideCount, 1);
   assert.deepEqual(summary.degradedSamples, []);
-  assert.match(JSON.stringify(renderReply(summary).content), /1 个口只有个别用户变差（用户侧）/);
+  assert.match(JSON.stringify(renderReply(summary).content), /1 个口仅个别用户变差或离线（用户侧）/);
 });

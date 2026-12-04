@@ -799,16 +799,17 @@ function renderVillageSummary(reply) {
   if (findings.some((finding) => !finding.repair && finding.classification !== "outage") || (!reply.repairSummary && reply.normal === true)) {
     notes.push("未建立夜间基线的口随机抽测 1 户，变差超过 2 dB 时加测到 5 户，随机抽样仅代表抽到的在线用户");
   }
-  // 离线户拆开说明：已恢复 70/92 时，差的 22 户里只有“未恢复”需要处理。
+  // 离线户拆开说明：已恢复 70/92 时，差的 22 户里只有“未恢复”需要处理，掉电（dyinggasp）属用户侧关机。
   if (totals && Number(totals.total) > Number(totals.recovered)) {
     const parts = [
       Number(totals.notRecovered) > 0 ? `未恢复 ${Number(totals.notRecovered)}` : null,
+      Number(totals.powerOff) > 0 ? `掉电 ${Number(totals.powerOff)}` : null,
       Number(totals.offlineBefore) > 0 ? `断纤前就离线 ${Number(totals.offlineBefore)}` : null,
       Number(totals.offlineUnknown) > 0 ? `无基线无法判断 ${Number(totals.offlineUnknown)}` : null
     ].filter(Boolean);
     notes.push(`离线 ${Number(totals.total) - Number(totals.recovered)} 户${parts.length ? `：${parts.join("、")}` : ""}`);
   }
-  if (Number(reply.userSideCount) > 0) notes.push(`${Number(reply.userSideCount)} 个口只有个别用户变差（用户侧）`);
+  if (Number(reply.userSideCount) > 0) notes.push(`${Number(reply.userSideCount)} 个口仅个别用户变差或离线（用户侧）`);
   if (reply.ponScope === "main" && Number(reply.sparseCount) > 0) notes.push(`另有 ${Number(reply.sparseCount)} 个零星相关口未检查`);
   if (notes.length) elements.push({ tag: "div", text: { tag: "lark_md", content: `<font color='grey'>${notes.join(" · ")}</font>` } });
 
@@ -1037,68 +1038,135 @@ function renderDetail(reply) {
       pon ? `**PON 端口** PON ${escapeCardText(pon)}` : null,
       `**端口概况** 配线总数 ${totalCount} 户 · 在线 ${onlineCount} 户 · 弱光 ${weakCount} 户 · 离线 ${offlineCount} 户`
     ].filter(Boolean).join("\n");
-    const sortActions = reply.sorting?.token && reply.sorting?.expiresAt
-      ? [{
-          tag: "action",
-          actions: [
-            {
+
+    const elements = [
+      markdown(context || "PON 状态"),
+      {
+        tag: "column_set",
+        flex_mode: "none",
+        horizontal_spacing: "8px",
+        columns: [
+          { tag: "column", width: "weighted", weight: 1, elements: [markdown(`**ONU 总数**\n${displayValue(totalCount, "0")}`)] },
+          { tag: "column", width: "weighted", weight: 1, elements: [markdown(`**在线**\n<font color='green'>**${onlineCount}**</font>`)] },
+          { tag: "column", width: "weighted", weight: 1, elements: [markdown(`**离线**\n<font color='grey'>**${offlineCount}**</font>`)] },
+          { tag: "column", width: "weighted", weight: 1, elements: [markdown(`**弱光**\n<font color='orange'>**${weakCount}**</font>`)] }
+        ]
+      },
+      { tag: "hr" },
+      markdown(`**ONU 明细** · ${sortMode === "onu" ? "按 ONU ID 排序" : "按光功率排序"}\n${rows.join("\n") || "暂无 ONU 数据"}`),
+      markdown(`<font color='grey'>读取时间：${formatReadTime(detail.observedAt)}</font>`)
+    ];
+    if (formatSourceFootnote(reply.interpretationSource)) {
+      elements.push(markdown(formatSourceFootnote(reply.interpretationSource)));
+    }
+
+    // 底部新增“查看用户详情”下拉框表单（JSON 2.0），选定用户后弹出该户的 ONU 设备详情卡片。
+    const SELECT_OPTION_LIMIT = 100;
+    if (sortedOnus.length > 0 && reply.sorting?.token && reply.sorting?.expiresAt) {
+      const options = sortedOnus.slice(0, SELECT_OPTION_LIMIT).map((item) => {
+        const onuId = String(item.onu?.onuId ?? "");
+        const displayName = item.name || "未关联用户";
+        const suffix = onlineState(item.phase) && item.rxPower && item.rxPower !== "unknown"
+          ? item.rxPower
+          : statusText({ phase: item.phase, rxPower: item.rxPower });
+        return {
+          text: { tag: "plain_text", content: `ONU ${onuId} · ${displayName}（${suffix}）`.slice(0, 60) },
+          value: onuId
+        };
+      });
+      elements.push({ tag: "hr" });
+      elements.push({
+        tag: "form",
+        name: "pon_onu_detail_form",
+        elements: [
+          {
+            tag: "select_static",
+            name: "onuId",
+            width: "fill",
+            required: true,
+            placeholder: { tag: "plain_text", content: "选择用户查看详情（电话 / 地址 / LOID / 光衰）" },
+            options
+          },
+          submitButton({
+            name: "view_onu",
+            text: "查看用户详情",
+            value: {
+              token: reply.sorting.token,
+              index: 0,
+              action: "pon-onu-detail",
+              expiresAt: reply.sorting.expiresAt
+            }
+          })
+        ]
+      });
+      if (sortedOnus.length > SELECT_OPTION_LIMIT) {
+        elements.push(markdown(`<font color='grey'>下拉框仅显示前 ${SELECT_OPTION_LIMIT} 户，可切换排序查看其余用户。</font>`));
+      }
+    }
+
+    if (reply.sorting?.token && reply.sorting?.expiresAt) {
+      elements.push({
+        tag: "column_set",
+        flex_mode: "none",
+        horizontal_spacing: "8px",
+        columns: [
+          {
+            tag: "column",
+            width: "weighted",
+            weight: 1,
+            elements: [{
               tag: "button",
               type: sortMode === "power" ? "primary" : "default",
+              width: "fill",
               text: { tag: "plain_text", content: "按光功率排序" },
-              value: {
-                token: reply.sorting.token,
-                index: 0,
-                action: "pon-sort-power",
-                expiresAt: reply.sorting.expiresAt
-              }
-            },
-            {
+              behaviors: [{
+                type: "callback",
+                value: {
+                  token: reply.sorting.token,
+                  index: 0,
+                  action: "pon-sort-power",
+                  expiresAt: reply.sorting.expiresAt
+                }
+              }]
+            }]
+          },
+          {
+            tag: "column",
+            width: "weighted",
+            weight: 1,
+            elements: [{
               tag: "button",
               type: sortMode === "onu" ? "primary" : "default",
+              width: "fill",
               text: { tag: "plain_text", content: "按 ONU ID 排序" },
-              value: {
-                token: reply.sorting.token,
-                index: 0,
-                action: "pon-sort-onu",
-                expiresAt: reply.sorting.expiresAt
-              }
-            }
-          ]
-        }]
-      : [];
+              behaviors: [{
+                type: "callback",
+                value: {
+                  token: reply.sorting.token,
+                  index: 0,
+                  action: "pon-sort-onu",
+                  expiresAt: reply.sorting.expiresAt
+                }
+              }]
+            }]
+          }
+        ]
+      });
+    }
     // 整口状态卡片上的“资料有误”：纠正这个口所属的村 / 小组 / 小区（ADR-096）。
     if (reply.placeFixQuery?.token && reply.placeFixQuery?.expiresAt) {
-      sortActions.push({
-        tag: "action",
-        actions: [{
-          tag: "button",
-          type: "default",
-          text: { tag: "plain_text", content: "资料有误（村 / 小组 / 楼盘）" },
+      elements.push({
+        tag: "button",
+        type: "default",
+        width: "fill",
+        text: { tag: "plain_text", content: "资料有误（村 / 小组 / 楼盘）" },
+        behaviors: [{
+          type: "callback",
           value: { token: reply.placeFixQuery.token, index: 0, action: "pon-place-fix-open", expiresAt: reply.placeFixQuery.expiresAt }
         }]
       });
     }
-    return {
-      msgType: "interactive",
-      content: {
-        config: { wide_screen_mode: true },
-        header: { template: "blue", title: { tag: "plain_text", content: "整口 ONU 状态大盘" } },
-        elements: [
-          { tag: "div", text: { tag: "lark_md", content: context || "PON 状态" } },
-          fieldGroup([
-            ["ONU 总数", displayValue(totalCount, "0")],
-            ["在线", `<font color='green'>**${onlineCount}**</font>`],
-            ["离线", `<font color='black'>**${offlineCount}**</font>`],
-            ["弱光", `<font color='yellow'>**${weakCount}**</font>`]
-          ]),
-          { tag: "hr" },
-          { tag: "div", text: { tag: "lark_md", content: `**ONU 明细** · ${sortMode === "onu" ? "按 ONU ID 排序" : "按光功率排序"}\n${rows.join("\n") || "暂无 ONU 数据"}` } },
-          { tag: "div", text: { tag: "lark_md", content: `<font color='grey'>读取时间：${formatReadTime(detail.observedAt)}</font>` } },
-          ...(formatSourceFootnote(reply.interpretationSource) ? [{ tag: "div", text: { tag: "lark_md", content: formatSourceFootnote(reply.interpretationSource) } }] : []),
-          ...sortActions
-        ]
-      }
-    };
+    return card2({ template: "blue", title: "整口 ONU 状态大盘", elements });
   }
   return null;
 }
@@ -1198,13 +1266,15 @@ function renderEditForm(reply) {
     });
   }
   if (rows.length) {
-    formElements.push(plainInput("primaryAddress", rows.length > 1 ? "新的一级地址" : `一级地址（现在：${addresses[0]}）`,
-      reply.defaultPrimaryAddress ?? addresses[0], "填写正确的一级地址"));
+    formElements.push(plainInput("primaryAddress", rows.length > 1 ? "新的一级地址（不改请留空）" : `一级地址（现在：${addresses[0]}）`,
+      reply.defaultPrimaryAddress ?? (rows.length > 1 ? "" : addresses[0]), "填写正确的一级地址"));
   }
   if (reply.placeEditable !== false) {
     formElements.push(plainInput("place",
       reply.placeScope === "row"
-        ? `村 / 小组 / 小区（改的是${rows.length > 1 ? "所选" : "这个口的"}台账行，整行用户都按这里算；现在：${reply.place || "未指定"}）`
+        ? (rows.length > 1
+          ? "村 / 小组 / 小区（改所选台账行，不改请留空）"
+          : `村 / 小组 / 小区（改的是这个口的台账行，整行用户都按这里算；现在：${reply.place || "未指定"}）`)
         : `村 / 小组 / 小区（只改这一户；现在：${reply.place || "未归村"}）`,
       reply.place || "", "例如 厚街村/下栅小组、丰泰小区"));
   }
@@ -1234,21 +1304,22 @@ function renderEditApproval(reply) {
     markdown(`**原值**：${escapeCardText(editPreviousText(request))}\n**申请改为**：${escapeCardText(request.proposedValue)}`)
   ];
   if (reply.warning) elements.push(markdown(`<font color='red'>${escapeCardText(reply.warning)}</font>`));
+  // 飞书 JSON 2.0 规定一个 form 内只能有一个 form_action_type="submit" 按钮：
+  // “同意”留在表单内提交输入框的新值，“驳回”放在表单外作为普通回调按钮。
   elements.push({
     tag: "form",
     name: "approve_form",
     elements: [
       plainInput("value", "修改为（可先改正再同意）", request.proposedValue, request.kind === "primary-address" ? "填写正确的一级地址" : "例如 厚街村/下栅小组"),
-      {
-        tag: "column_set",
-        flex_mode: "none",
-        horizontal_spacing: "8px",
-        columns: [
-          { tag: "column", width: "weighted", weight: 1, elements: [submitButton({ name: "approve", text: "同意", value: { token: reply.decision.token, index: 0, action: "edit-request-approve" } })] },
-          { tag: "column", width: "weighted", weight: 1, elements: [submitButton({ name: "reject", text: "驳回", type: "danger", value: { token: reply.decision.token, index: 0, action: "edit-request-reject" } })] }
-        ]
-      }
+      submitButton({ name: "approve", text: "同意", value: { token: reply.decision.token, index: 0, action: "edit-request-approve" } })
     ]
+  });
+  elements.push({
+    tag: "button",
+    type: "danger",
+    width: "fill",
+    text: { tag: "plain_text", content: "驳回" },
+    behaviors: [{ type: "callback", value: { token: reply.decision.token, index: 0, action: "edit-request-reject" } }]
   });
   elements.push(markdown(`<font color='grey'>申请时间 ${escapeCardText(formatReadTime(request.createdAt))} · 同意后只改本机资料，不会改动设备</font>`));
   return card2({ template: "orange", title: `资料修改审批 · ${label}`, elements });
@@ -1472,7 +1543,8 @@ function createFeishuProductionRuntime({
     "onu-history", "onu-primary-address-power", "village-pon-sample", "village-pon-page",
     "village-region-select", "village-region-all", "village-sparse-check",
     "village-region-page", "village-pon-summary-page", "village-summary-people", "village-summary-overview",
-    "village-retest", "onu-edit-submit", "edit-request-approve", "edit-request-reject"
+    "village-retest", "onu-edit-open", "onu-edit-submit", "edit-request-approve", "edit-request-reject",
+    "pon-onu-detail", "pon-sort-power", "pon-sort-onu", "pon-place-fix-open"
   ]);
   const dispatch = typeof onMessage === "function"
     ? onMessage
@@ -1685,11 +1757,15 @@ function createFeishuProductionRuntime({
           params: { receive_id_type: options.receiveIdType === "open_id" ? "open_id" : "chat_id" },
           data: { receive_id: chatId, msg_type: rendered.msgType, content }
         });
-        if (response?.code) throw new Error(`Feishu send failed: ${response.code}`);
+        if (response?.code) throw new Error(`Feishu send failed: ${response.code}${response.msg ? ` (${response.msg})` : ""}`);
         log("Feishu reply sent", JSON.stringify({ msgType: rendered.msgType, messageId: response?.data?.message_id ?? response?.message_id ?? null }));
         return response?.data?.message_id ?? response?.message_id ?? null;
       } catch (error) {
-        lastError = error?.message || "Feishu send failed";
+        const apiErr = error?.response?.data;
+        const apiDetail = apiErr && typeof apiErr === "object"
+          ? ` [code=${apiErr.code ?? ""} msg=${apiErr.msg ?? ""}]`
+          : "";
+        lastError = `${error?.message || "Feishu send failed"}${apiDetail}`;
         log("Feishu reply send failed", lastError);
         throw error;
       }

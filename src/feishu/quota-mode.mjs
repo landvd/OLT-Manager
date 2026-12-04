@@ -635,9 +635,14 @@ export function createQuotaMode({ quotaService, send, now = () => new Date().toI
     const amount = formNumber(form.quantity);
     if (!amount) return { error: "请填数量" };
     const remark = String(form.remark || "").trim() || (MATERIAL_USES.includes(form.use) ? form.use : "");
-    const line = await quotaService.addMaterialLine(pending.budgetId, { code, quantity: amount.number, remark, utterance: "飞书表单" });
+    let quantity = amount.number;
+    const matched = (await quotaService.searchMaterials?.(code))?.find((item) => item.code === code);
+    const unit = String(matched?.unit || "").trim();
+    if (unit === "千米" && !amount.kilo) quantity = amount.number / 1000;
+    else if (unit === "米" && amount.kilo) quantity = amount.number * 1000;
+    const line = await quotaService.addMaterialLine(pending.budgetId, { code, quantity, remark, utterance: "飞书表单" });
     remember(current, { budgetId: pending.budgetId, utterance: "表单添加的材料", lines: [{ kind: "material", id: line.id }] });
-    return { note: `已加入材料：${line.name} ${line.spec} × ${qty(amount.number)}${line.unit}${remark ? `（${remark}）` : ""}` };
+    return { note: `已加入材料：${line.name} ${line.spec} × ${qty(quantity)}${line.unit}${remark ? `（${remark}）` : ""}` };
   }
 
   async function submitEditForm(pending, form) {
@@ -652,8 +657,15 @@ export function createQuotaMode({ quotaService, send, now = () => new Date().toI
       await quotaService.updateQuotaLine(pending.budgetId, pending.row.id, { code, quantity, reuse: form.reuse === "是", remark: String(form.remark || "").trim() });
       return { note: "已保存这条人工" };
     }
+    const view = await quotaService.budgetView(pending.budgetId);
+    const matUnit = String(view.materialLines.find((line) => line.id === pending.row.id)?.unit || "").trim();
+    const quantity = matUnit === "千米" && !amount.kilo
+      ? amount.number / 1000
+      : matUnit === "米" && amount.kilo
+        ? amount.number * 1000
+        : amount.number;
     const remark = String(form.remark || "").trim() || (MATERIAL_USES.includes(form.use) ? form.use : "");
-    await quotaService.updateMaterialLine(pending.budgetId, pending.row.id, { quantity: amount.number, remark });
+    await quotaService.updateMaterialLine(pending.budgetId, pending.row.id, { quantity, remark });
     return { note: "已保存这条材料" };
   }
 
@@ -823,46 +835,65 @@ export function createQuotaMode({ quotaService, send, now = () => new Date().toI
       }
       if (action === "quota-create-submit") {
         if (pending.used) return text(event, "这张表单已经提交过了。", { template: "grey" });
-        const form = event.formValue || {};
-        const budget = await quotaService.createBudget({
-          presetId: Number(form.preset) || null,
-          projectName: form.projectName,
-          location: form.location,
-          preparer: form.preparer,
-          reviewer: form.reviewer,
-          createdBy: event.openId,
-          createdByName: event.senderName || ""
-        });
         pending.used = true;
+        const form = event.formValue || {};
+        let budget;
+        try {
+          budget = await quotaService.createBudget({
+            presetId: Number(form.preset) || null,
+            projectName: form.projectName,
+            location: form.location,
+            preparer: form.preparer,
+            reviewer: form.reviewer,
+            createdBy: event.openId,
+            createdByName: event.senderName || ""
+          });
+        } catch (error) {
+          pending.used = false;
+          throw error;
+        }
         current.budgetId = budget.id;
         return summary(event, budget.id, options, `已新建“${budget.name}”（${budget.info.location} · ${budget.info.regionClass} · 编制日期 ${budget.info.preparedDate}），点“＋人工”“＋材料”添加，也可以直接说`);
       }
       if (action === "quota-confirm") {
         if (pending.used) return text(event, "这条已经加入过了。", { template: "grey" });
+        pending.used = true;
         const budgetId = pending.budgetId;
         const step = { budgetId, utterance: pending.utterance, lines: [] };
-        if (pending.type === "pipe") {
-          step.pipeBefore = (await quotaService.budgetView(budgetId)).pipeInput || {};
-          await addItem(budgetId, { type: "pipe", input: pending.input }, event.openId);
-        } else {
-          const choice = pending.candidates[event.binding.index];
-          if (!choice) return text(event, "候选已失效，请再说一次。", { template: "grey", options });
-          step.lines.push(await addItem(budgetId, { type: pending.type, code: choice.code, quantity: choice.quantity, reuse: pending.reuse, remark: pending.remark, utterance: pending.utterance }, event.openId, event.binding.index !== 0));
+        try {
+          if (pending.type === "pipe") {
+            step.pipeBefore = (await quotaService.budgetView(budgetId)).pipeInput || {};
+            await addItem(budgetId, { type: "pipe", input: pending.input }, event.openId);
+          } else {
+            const choice = pending.candidates[event.binding.index];
+            if (!choice) {
+              pending.used = false;
+              return text(event, "候选已失效，请再说一次。", { template: "grey", options });
+            }
+            step.lines.push(await addItem(budgetId, { type: pending.type, code: choice.code, quantity: choice.quantity, reuse: pending.reuse, remark: pending.remark, utterance: pending.utterance }, event.openId, event.binding.index !== 0));
+          }
+        } catch (error) {
+          pending.used = false;
+          throw error;
         }
-        pending.used = true;
         current.budgetId = budgetId;
         remember(current, step);
         return summary(event, budgetId, options, `“${pending.utterance}”已记入${SECTION_LABEL[pending.type]}`);
       }
       if (action === "quota-batch-confirm") {
         if (pending.used) return text(event, "这些已经加入过了。", { template: "grey" });
+        pending.used = true;
         const budgetId = pending.budgetId;
         const step = { budgetId, utterance: pending.utterance, lines: [] };
-        if (pending.items.some((item) => item.type === "pipe")) step.pipeBefore = (await quotaService.budgetView(budgetId)).pipeInput || {};
-        pending.used = true;
-        for (const item of pending.items) {
-          const line = await addItem(budgetId, item, event.openId);
-          if (line) step.lines.push(line);
+        try {
+          if (pending.items.some((item) => item.type === "pipe")) step.pipeBefore = (await quotaService.budgetView(budgetId)).pipeInput || {};
+          for (const item of pending.items) {
+            const line = await addItem(budgetId, item, event.openId);
+            if (line) step.lines.push(line);
+          }
+        } catch (error) {
+          pending.used = false;
+          throw error;
         }
         current.budgetId = budgetId;
         remember(current, step);
@@ -922,18 +953,36 @@ export function createQuotaMode({ quotaService, send, now = () => new Date().toI
       }
       if (action === "quota-info-submit") {
         if (pending.used) return text(event, "这张表单已经提交过了。", { template: "grey" });
-        const result = await submitInfoForm(pending, event.formValue || {});
-        if (result.error) return text(event, result.error, { title: "请补充", template: "orange" });
         pending.used = true;
+        let result;
+        try {
+          result = await submitInfoForm(pending, event.formValue || {});
+        } catch (error) {
+          pending.used = false;
+          throw error;
+        }
+        if (result.error) {
+          pending.used = false;
+          return text(event, result.error, { title: "请补充", template: "orange" });
+        }
         return infoCard(event, budgetId, options, result.note);
       }
       const submitters = { "quota-quota-submit": submitQuotaForm, "quota-material-submit": submitMaterialForm, "quota-edit-submit": submitEditForm, "quota-pipe-submit": submitPipeForm };
       if (submitters[action]) {
         if (pending.used) return text(event, "这张表单已经提交过了。", { template: "grey" });
-        const result = await submitters[action](pending, event.formValue || {}, current);
-        // 填错时不替换原表单，另发一条提示，改好可以再提交
-        if (result.error) return text(event, result.error, { title: "请补充", template: "orange" });
         pending.used = true;
+        let result;
+        try {
+          result = await submitters[action](pending, event.formValue || {}, current);
+        } catch (error) {
+          pending.used = false;
+          throw error;
+        }
+        // 填错时不替换原表单，另发一条提示，改好可以再提交
+        if (result.error) {
+          pending.used = false;
+          return text(event, result.error, { title: "请补充", template: "orange" });
+        }
         // 连续添加：人工加完回到选人工，材料加完回到同一张材料表单；修改和管道回清单
         if (action === "quota-quota-submit") return quotaPicker(event, budgetId, options, result.note);
         if (action === "quota-material-submit") return materialForm(event, budgetId, { sheet: pending.sheet }, options, result.note);

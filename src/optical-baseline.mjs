@@ -10,6 +10,7 @@ const TRUNK_PATTERN_RATIO = 0.6;
 
 const ONLINE_PHASES = new Set(["online", "working", "active", "up", "ready", "在线", "工作中", "就绪"]);
 const OFFLINE_PHASES = new Set(["offline", "los", "losi", "dyinggasp", "authfailed", "down", "离线", "光路中断", "掉电"]);
+const POWER_OFF_PHASES = new Set(["dyinggasp", "掉电"]);
 
 export function isOnlinePhase(value) {
   return ONLINE_PHASES.has(String(value ?? "").trim().toLowerCase());
@@ -19,14 +20,18 @@ export function isOfflinePhase(value) {
   return OFFLINE_PHASES.has(String(value ?? "").trim().toLowerCase());
 }
 
-/** 解析 ONU 收光功率（dBm）；无效值、65535 哨兵和不合理范围返回 null。 */
+export function isPowerOffPhase(value) {
+  return POWER_OFF_PHASES.has(String(value ?? "").trim().toLowerCase());
+}
+
+/** 解析 ONU 收光功率（dBm）；GPON ONU 物理收光范围为 (-60, -5) dBm，过滤 0 / 正值（如 +3.68、+5.15 dBm）及 65535 等异常读数。 */
 export function parseRxDbm(value) {
   if (value === null || value === undefined) return null;
-  if (typeof value === "number") return Number.isFinite(value) && value > -60 && value < 10 ? value : null;
+  if (typeof value === "number") return Number.isFinite(value) && value > -60 && value < -5 ? value : null;
   const raw = String(value).trim();
   if (!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s*dBm)?$/iu.test(raw)) return null;
   const number = Number(raw.replace(/\s*dBm$/iu, ""));
-  return Number.isFinite(number) && number > -60 && number < 10 ? number : null;
+  return Number.isFinite(number) && number > -60 && number < -5 ? number : null;
 }
 
 /** 本机时区的日历日期 YYYY-MM-DD，作为夜间采样的归属日期。 */
@@ -100,11 +105,14 @@ export function selectBaselineNights(samples = [], { today, nights = BASELINE_NI
     const entry = byNight.get(night);
     return entry.total >= 2 && entry.offline / entry.total >= OUTAGE_NIGHT_RATIO;
   });
-  const outageNight = outageNights.at(-1) || "";
-  const eligible = ordered.filter((night) => !outageNight || night < outageNight);
-  // 断纤当晚之前若连续多晚都是断纤状态，也一并排除。
-  const healthy = eligible.filter((night) => !outageNights.includes(night));
-  const selected = healthy.slice(-nights);
+  const outageSet = new Set(outageNights);
+  const lastOutage = outageNights.at(-1) || "";
+  // 只有当最近一次整口离线发生在近 3 天内（本次刚断纤/刚抢修完还在验收），才切掉其后的采样取“断纤前基线”；
+  // 超过 3 天的历史旧断纤只跳过断纤夜本身，不丢弃修复后最近几晚的正常基线。
+  const recentCutoff = shiftDateKey(todayKey, -3);
+  const outageNight = lastOutage && lastOutage >= recentCutoff ? lastOutage : "";
+  const eligible = ordered.filter((night) => (!outageNight || night < outageNight) && !outageSet.has(night));
+  const selected = eligible.slice(-nights);
   return { nights: selected, outageNight, from: selected[0] || "", to: selected.at(-1) || "" };
 }
 
@@ -118,8 +126,10 @@ export function buildOnuBaselines(samples = [], options = {}) {
     const onuId = String(sample.onuId);
     const entry = perOnu.get(onuId) || { rx: [], offlineNights: 0, nights: 0 };
     entry.nights += 1;
-    if (sample.phase === "online" && Number.isFinite(sample.rxDbm)) entry.rx.push(sample.rxDbm);
-    else if (sample.phase === "offline") entry.offlineNights += 1;
+    if (sample.phase === "online") {
+      const validRx = parseRxDbm(sample.rxDbm);
+      if (validRx !== null) entry.rx.push(validRx);
+    } else if (sample.phase === "offline") entry.offlineNights += 1;
     perOnu.set(onuId, entry);
   }
   const baselines = new Map();
@@ -158,7 +168,7 @@ export function comparePonRepair({ liveRows = [], samples = [], users = [], toda
     const onuId = String(user?.onuId ?? "").trim();
     if (onuId && !userByOnuId.has(onuId)) userByOnuId.set(onuId, user);
   }
-  const counts = { total: 0, recovered: 0, normal: 0, slight: 0, degraded: 0, offlineBefore: 0, notRecovered: 0, offlineUnknown: 0, noBaseline: 0 };
+  const counts = { total: 0, recovered: 0, normal: 0, slight: 0, degraded: 0, offlineBefore: 0, powerOff: 0, notRecovered: 0, offlineUnknown: 0, noBaseline: 0 };
   const degraded = [];
   const slight = [];
   const notRecovered = [];
@@ -199,6 +209,7 @@ export function comparePonRepair({ liveRows = [], samples = [], users = [], toda
       continue;
     }
     if (baseline?.offlineBefore) counts.offlineBefore += 1;
+    else if (isPowerOffPhase(row.phase)) counts.powerOff += 1;
     else if (Number.isFinite(baseline?.rxDbm)) {
       counts.notRecovered += 1;
       notRecovered.push({ ...person, before: baseline.rxDbm });
@@ -227,7 +238,7 @@ export function comparePonRepair({ liveRows = [], samples = [], users = [], toda
 
 /** 汇总多个 PON 口的逐户对比结果，给出整体定界结论。 */
 export function summarizeRepairResults(results = []) {
-  const totals = { total: 0, recovered: 0, normal: 0, slight: 0, degraded: 0, offlineBefore: 0, notRecovered: 0, offlineUnknown: 0, noBaseline: 0 };
+  const totals = { total: 0, recovered: 0, normal: 0, slight: 0, degraded: 0, offlineBefore: 0, powerOff: 0, notRecovered: 0, offlineUnknown: 0, noBaseline: 0 };
   const patterns = { trunk: 0, branch: 0, drop: 0 };
   for (const result of results) {
     for (const key of Object.keys(totals)) totals[key] += Number(result?.counts?.[key] || 0);

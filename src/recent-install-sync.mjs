@@ -24,13 +24,20 @@ export function createRecentInstallSync({
     throw new TypeError("当天装机同步缺少依赖。");
   }
   let running = null;
-  let lastAttemptAt = 0;
+  let lastSuccessAt = 0;
+  let lastFailureAt = 0;
   let last = null;
+  const failureCooldownMs = Math.min(minIntervalMs, 10_000);
+
+  function inCooldown(currentMs) {
+    if (lastSuccessAt && currentMs - lastSuccessAt < minIntervalMs) return true;
+    if (lastFailureAt && currentMs - lastFailureAt < failureCooldownMs) return true;
+    return false;
+  }
 
   async function execute(trigger) {
     const startedAt = now();
     const window = todayBossWindow(startedAt);
-    lastAttemptAt = startedAt.getTime();
     try {
       const known = await getKnownKeys();
       const skipRow = known?.size ? (row) => {
@@ -42,11 +49,14 @@ export function createRecentInstallSync({
       } : null;
       const { rows, skipped = 0 } = await readRecentChanges({ window, skipRow });
       const saved = await saveRecentInstalls(rows, { fetchedAt: now().toISOString() });
+      lastSuccessAt = now().getTime();
+      lastFailureAt = 0;
       last = {
         status: "success", trigger, window, eventCount: rows.length, newCount: Number(saved?.newCount || 0), skipped,
         startedAt: startedAt.toISOString(), completedAt: now().toISOString(), error: ""
       };
     } catch (error) {
+      lastFailureAt = now().getTime();
       last = {
         status: "failed", trigger, window, eventCount: 0, newCount: 0, skipped: 0,
         startedAt: startedAt.toISOString(), completedAt: now().toISOString(), error: error?.message || "读取失败"
@@ -67,13 +77,13 @@ export function createRecentInstallSync({
   }
 
   return Object.freeze({
-    /** 距上次读取不到最小间隔时不再读（飞书连续查不到时避免反复请求一期网管）。 */
+    /** 距上次读取不到最小间隔时不再读（成功冷却 minIntervalMs，失败仅短防抖，避免网络抖动锁死 2 分钟）。 */
     canFetch() {
-      return !running && now().getTime() - lastAttemptAt >= minIntervalMs;
+      return !running && !inCooldown(now().getTime());
     },
     async syncToday({ trigger = "manual", force = false } = {}) {
       if (running) return running;
-      if (!force && now().getTime() - lastAttemptAt < minIntervalMs) return { ...(last || {}), status: "skipped", newCount: 0 };
+      if (!force && inCooldown(now().getTime())) return { ...(last || {}), status: "skipped", newCount: 0 };
       running = execute(trigger);
       try {
         return await running;

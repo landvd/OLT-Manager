@@ -60,11 +60,12 @@ export function villageFromAddress(address, villages = []) {
 export function normalizePlaceRule(rule = {}) {
   const kind = PLACE_RULE_KINDS.includes(rule.kind) ? rule.kind : "";
   const target = normalizeAddressText(rule.target);
+  const village = kind === "community" ? normalizeAddressText(rule.village).slice(0, 32) : "";
   const includeKeywords = normalizeKeywordList(rule.includeKeywords);
   if (!kind) throw Object.assign(new Error("规则类型只能是村或小区。"), { status: 400 });
   if (target.length < 2 || target.length > 32) throw Object.assign(new Error("归属名称需要 2–32 个字符。"), { status: 400 });
   if (!includeKeywords.length) throw Object.assign(new Error("至少需要一个地址关键词（2 个字以上）。"), { status: 400 });
-  return { kind, target, includeKeywords, excludeKeywords: normalizeKeywordList(rule.excludeKeywords) };
+  return { kind, target, village, includeKeywords, excludeKeywords: normalizeKeywordList(rule.excludeKeywords) };
 }
 
 /** 规则按最长关键词优先：“三屯工业大道”比“三屯”更具体。 */
@@ -110,6 +111,7 @@ export function computePlaceAssignments(rows = [], { regions = [], rules = [], o
     const address = row?.installationAddress || "";
     const override = overrideFor(row);
     const port = portFor.get(ponPlaceKey(row)) || null;
+    const communityRule = address ? communityRules.find((item) => matches(address, item)) : null;
     let village = "";
     let source = "";
     if (override?.village) {
@@ -120,9 +122,13 @@ export function computePlaceAssignments(rows = [], { regions = [], rules = [], o
       source = "port";
     } else if (address) {
       const rule = villageRules.find((item) => matches(address, item));
-      const transfer = rule ? null : transfers.find((item) => matches(address, item));
+      const communityVillage = !rule && communityRule?.village ? normalizeAddressText(communityRule.village) : "";
+      const transfer = rule || communityVillage ? null : transfers.find((item) => matches(address, item));
       if (rule) {
         village = rule.target;
+        source = "rule";
+      } else if (communityVillage) {
+        village = communityVillage;
         source = "rule";
       } else if (transfer) {
         village = normalizeAddressText(transfer.village);
@@ -138,7 +144,7 @@ export function computePlaceAssignments(rows = [], { regions = [], rules = [], o
       group = region ? normalizeAddressText(region.name) : "";
     }
     let community = normalizeAddressText(override?.community || port?.community || "");
-    if (!community && address) community = communityRules.find((item) => matches(address, item))?.target || "";
+    if (!community && communityRule) community = communityRule.target || "";
     // 没有村、只有小组或小区时，来源取小组 / 小区的来源。
     if (!source && (override?.villageGroup || override?.community)) source = "manual";
     else if (!source && (port?.villageGroup || port?.community)) source = "port";

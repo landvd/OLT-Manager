@@ -157,8 +157,11 @@ test("database restore invokes the same migration runner", async () => {
     { version: 30, name: "quota-budget" },
     { version: 31, name: "quota-learned-phrases" },
     { version: 32, name: "quota-common-items" },
-    { version: 33, name: "feishu-card-bindings" }
+    { version: 33, name: "feishu-card-bindings" },
+    { version: 34, name: "place-rule-village" }
   ]);
+  const placeRuleColumns = JSON.parse(await sqlite(targetPath, "PRAGMA table_info(place_rules);", { json: true }));
+  assert.equal(placeRuleColumns.some((column) => column.name === "village"), true);
   const snapshotColumns = JSON.parse(await sqlite(targetPath, "PRAGMA table_info(merged_onu_snapshots);", { json: true }));
   assert.ok(["village", "village_group", "community", "place_source"].every((name) => snapshotColumns.some((column) => column.name === name)));
   const sampleColumns = JSON.parse(await sqlite(targetPath, "PRAGMA table_info(onu_optical_nightly_samples);", { json: true }));
@@ -214,7 +217,7 @@ test("database restore invokes the same migration runner", async () => {
   const upgradedColumns = JSON.parse(await sqlite(targetPath, "PRAGMA table_info(oss_resource_config);", { json: true }));
   assert.equal(upgradedColumns.some((column) => column.name === "password"), true);
   const upgradedMigrations = JSON.parse(await sqlite(targetPath, "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1;", { json: true }));
-  assert.deepEqual(upgradedMigrations, [{ version: 33, name: "feishu-card-bindings" }]);
+  assert.deepEqual(upgradedMigrations, [{ version: 34, name: "place-rule-village" }]);
   await db.saveOssResourceConfig({
     authBaseUrl: "http://auth.example.test",
     ngbBaseUrl: "http://ngb.example.test",

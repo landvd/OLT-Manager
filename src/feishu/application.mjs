@@ -38,6 +38,7 @@ const CANDIDATE_MAX = 100;
 const CANDIDATE_PAGE_SIZE = 5;
 const MAX_VILLAGE_SAMPLE_ATTEMPTS = 128;
 const PON_SORT_ACTIONS = new Set(["pon-sort-power", "pon-sort-onu"]);
+const PON_ONU_DETAIL_ACTION = "pon-onu-detail";
 const VILLAGE_PON_ACTION = "village-pon-sample";
 const VILLAGE_REGION_PAGE_SIZE = 8;
 const FRESHNESS_KINDS = new Set(["candidate-set", "pon-candidate-set", "onu-detail", "pon-detail", "onu-history", "village-pon-summary", "village-pon-list"]);
@@ -99,6 +100,8 @@ export const RECENT_INSTALL_MENU_KEY = "recent-installs";
 // 菜单“查 PON 口”“抢修验收”（ADR-095）：发下拉框选择卡片，选村后查询，不用打字。
 export const PON_LIST_MENU_KEY = "pon-list";
 export const PON_REPAIR_MENU_KEY = "pon-repair";
+// 菜单“重复上次”：点一下把该用户上一次发送的文本消息重新执行一次。
+export const REPEAT_LAST_MENU_KEY = "repeat-last";
 const PON_PICKER_OPTION_LIMIT = 100;
 const PON_PICKER_RECENT_LIMIT = 4;
 // PON 口清单只读台账、不读设备，一页列 10 个口（大村 100 多个口时少翻几页）。
@@ -401,7 +404,19 @@ export function createFeishuQueryApplication({
   }
   if (typeof interpret !== "function") throw new TypeError("Feishu interpretation adapter is required.");
 
+  const MAX_SEEN_EVENTS = 5000;
   const seenEvents = new Set();
+  function markEventSeen(eventId) {
+    if (!eventId) return false;
+    if (seenEvents.has(eventId)) return true;
+    seenEvents.add(eventId);
+    while (seenEvents.size > MAX_SEEN_EVENTS) {
+      const oldest = seenEvents.values().next().value;
+      if (oldest === undefined) break;
+      seenEvents.delete(oldest);
+    }
+    return false;
+  }
   const rateEvents = [];
   const pendingBindings = new CardBindings({ store: cardBindingStore, scope: "query", now });
   const agentConversations = new Map();
@@ -533,16 +548,23 @@ export function createFeishuQueryApplication({
     eventMeta.set(event.eventId, { ...(eventMeta.get(event.eventId) || {}), ...patch });
   }
 
-  async function appendAudit(state, event, decision, extra) {
+  let auditWriteChain = Promise.resolve();
+  async function appendAudit(_state, event, decision, extra) {
     noteEvent(event, { decision, queryType: extra?.queryType || extra?.reason || "", resultCount: extra?.resultCount });
-    const next = {
-      ...state,
-      auditArchive: [
-        ...state.auditArchive,
-        auditRecord(event, decision, { occurredAt: now(), ...extra })
-      ].slice(-1000)
-    };
-    await stateStore.write(next);
+    const record = auditRecord(event, decision, { occurredAt: now(), ...extra });
+    const task = auditWriteChain.then(async () => {
+      const latest = await readState();
+      const next = {
+        ...latest,
+        auditArchive: [
+          ...latest.auditArchive,
+          record
+        ].slice(-1000)
+      };
+      await stateStore.write(next);
+    });
+    auditWriteChain = task.catch(() => {});
+    return task;
   }
 
   function rateAllowed(event) {
@@ -640,9 +662,17 @@ export function createFeishuQueryApplication({
     if (!context?.approver) return sendEditText(state, event, NO_APPROVER_MESSAGE);
     const rows = Array.isArray(context.rows) ? context.rows : [];
     const rowPlaces = Array.isArray(context.rowPlaces) ? context.rowPlaces : [];
-    // 口在台账里时改的是台账行的归属：默认填该行按行指定的归属，没有指定时填这户现在的归属。
-    const place = rows.length ? (rowPlaces[0] || context.place || "") : (context.place || "");
-    const form = createEditFormBinding({ type: "onu-edit-form", chatId: event.chatId, candidate: clone(candidate), rows, place });
+    const multiRow = rows.length > 1;
+    // 单行时默认回填当前归属；多行（分路）时切换下拉框不会联动输入框，默认值置空（留空表示不修改该项）。
+    const place = multiRow ? "" : (rows.length ? (rowPlaces[0] || context.place || "") : (context.place || ""));
+    const form = createEditFormBinding({
+      type: "onu-edit-form",
+      chatId: event.chatId,
+      candidate: clone(candidate),
+      rows,
+      rowPlaces,
+      place: rows.length ? (rowPlaces[0] || context.place || "") : (context.place || "")
+    });
     const coordinate = candidate.onu ? `${candidate.onu.chassis}/${candidate.onu.board}/${candidate.onu.pon}:${candidate.onu.onuId}` : "";
     const reply = {
       kind: "onu-edit-form",
@@ -650,6 +680,7 @@ export function createFeishuQueryApplication({
       subject: [candidate.name, candidate.address].filter(Boolean).join(" · "),
       location: [context.oltName || candidate.oltName, coordinate].filter(Boolean).join(" "),
       rows,
+      ...(multiRow ? { defaultPrimaryAddress: "" } : {}),
       place,
       placeScope: rows.length ? "row" : "user",
       approverName: context.approver.name || "审批人",
@@ -685,7 +716,8 @@ export function createFeishuQueryApplication({
     }
     const rows = found.rows.map((row) => clone(row));
     const firstPlace = rows[0].place || "";
-    // 说了“属于新塘村”时归属默认填它；没说时填第一行现在的归属，不改就不会提交。
+    // 说了“属于新塘村”时归属默认填它；多行且未指定归属时置空，避免切到其他行误提交第 1 行归属。
+    const defaultPlace = parsed.place || (rows.length > 1 ? "" : firstPlace);
     const form = createEditFormBinding({ type: "pon-edit-form", chatId: event.chatId, rows, place: firstPlace });
     const reply = {
       kind: "onu-edit-form",
@@ -695,7 +727,7 @@ export function createFeishuQueryApplication({
       rows: rows.map((row) => `${row.oltName} ${row.board}/${row.pon} · ${row.address}`),
       rowAddresses: rows.map((row) => row.address),
       defaultPrimaryAddress: parsed.next,
-      place: parsed.place || firstPlace,
+      place: defaultPlace,
       placeScope: "row",
       approverName: found.approver.name || "审批人",
       form
@@ -752,14 +784,17 @@ export function createFeishuQueryApplication({
         });
       }
       const placeInput = typeof form.place === "string" ? form.place : "";
-      if (compactText(placeInput) && compactText(placeInput) !== compactText(pending.place) && row !== undefined) {
+      const currentRowPlace = pending.rows.length > 1
+        ? (Array.isArray(pending.rowPlaces) ? (pending.rowPlaces[rowIndex] || "") : "")
+        : pending.place;
+      if (compactText(placeInput) && compactText(placeInput) !== compactText(currentRowPlace) && row !== undefined) {
         // 口在台账里：改所选台账行的归属，整行用户都按它算。
         items.push({
           kind: "row-place",
           target: { oltId: candidate.oltId, chassis: onu.chassis, board: onu.board, pon: onu.pon, rowAddress: row },
           proposedValue: placeInput
         });
-      } else if (compactText(placeInput) && compactText(placeInput) !== compactText(pending.place)) {
+      } else if (compactText(placeInput) && compactText(placeInput) !== compactText(pending.place) && row === undefined) {
         items.push({
           kind: "place",
           target: {
@@ -803,7 +838,8 @@ export function createFeishuQueryApplication({
       try {
         await send(approver.openId, editApprovalReply(request), { receiveIdType: "open_id" });
         lines.push(`${label}：“${request.previousValue || "（空）"}” → “${request.proposedValue}”，已发给 ${approver.name || "审批人"} 审批`);
-      } catch {
+      } catch (error) {
+        console.error("[feishu-edit-request] 发送审批卡片失败:", error?.message || error);
         lines.push(`${label}：已记录，但审批消息没有发出去，请联系 ${approver.name || "审批人"} 在桌面版查看`);
       }
     }
@@ -1296,11 +1332,23 @@ export function createFeishuQueryApplication({
                 repair: compact
               };
             }
-            const abnormal = Number(repair.counts?.degraded) > 0 || Number(repair.counts?.notRecovered) > 0;
-            return abnormal ? {
+            // 主干/分支光路恶化，或多户（≥2户）非掉电未恢复才计为整口异常并纳入复测；
+            // 单户皮线变差（drop）或仅 1 户零星非掉电离线归为用户侧提示，不把整口判为熔接异常。
+            const hasOpticalIssue = repair.pattern === "trunk" || repair.pattern === "branch";
+            const hasMultiNotRecovered = Number(repair.counts?.notRecovered) >= 2;
+            const hasUserSideIssue = repair.pattern === "drop" || Number(repair.counts?.notRecovered) === 1;
+            if (hasOpticalIssue || hasMultiNotRecovered) {
+              return {
+                candidate: clone(candidate),
+                sampling: { status: "repair-compared", sample: null, comparison: null, message: "" },
+                classification: "abnormal",
+                repair: compact
+              };
+            }
+            return hasUserSideIssue ? {
               candidate: clone(candidate),
               sampling: { status: "repair-compared", sample: null, comparison: null, message: "" },
-              classification: "abnormal",
+              classification: "user",
               repair: compact
             } : null;
           }
@@ -1387,9 +1435,8 @@ export function createFeishuQueryApplication({
       pending.abnormalCount = findings.filter((item) => item.classification === "abnormal").length;
       pending.incompleteCount = findings.filter((item) => item.classification === "incomplete").length;
       pending.outageCount = findings.filter((item) => item.classification === "outage").length;
-      pending.normal = pending.total > 0 && findings.length === 0;
-
       pending.userSideCount = findings.filter((item) => item.classification === "user").length;
+      pending.normal = pending.total > 0 && findings.length === 0;
       // 只有被判为该口光路问题（多数抽测用户变差，或仅 1 户可对比且变差）的样本才进入熔接预警；
       // 少数用户变差属于用户侧原因，不据此要求重熔。
       const degradedSamples = validSamples.filter((s) => s.lightIssue && Number.isFinite(s.diff) && s.diff <= -SAMPLE_DEGRADED_DB)
@@ -1406,21 +1453,22 @@ export function createFeishuQueryApplication({
       const repairTotals = pending.repairSummary?.totals;
       const repairPatterns = pending.repairSummary?.patterns || {};
       const dominantPattern = ["trunk", "branch", "drop"].find((pattern) => repairPatterns[pattern] > 0) || "none";
-      // 抢修后熔接质量现场定界判定
+      const hasRepairOpticalWarning = (repairPatterns.trunk || 0) + (repairPatterns.branch || 0) > 0;
+      // 抢修后熔接质量现场定界判定：仅主干/分支光路变差才橙色告警；个别单户皮线/零星离线不阻挡封盒。
       if (pending.outageCount > 0) {
         pending.repairVerdict = "outage";
         pending.repairVerdictText = `${pending.outageCount} 个 PON 口全部用户离线，按整口断纤风险处理：优先检查主干光缆、分光器和 OLT 端口告警。`;
         pending.message = "";
-      } else if (repairTotals?.degraded > 0) {
+      } else if (hasRepairOpticalWarning) {
         pending.repairVerdict = "warning";
-        const ponWithDegraded = repairPatterns.trunk + repairPatterns.branch + repairPatterns.drop;
-        pending.repairVerdictText = `${repairTotals.degraded} 户比断纤前差 2 dB 以上（涉及 ${ponWithDegraded} 个 PON 口），${REPAIR_PATTERN_TEXT[dominantPattern] || "请复核熔接"}。确认后再封盒。`;
+        const ponWithOpticalWarning = (repairPatterns.trunk || 0) + (repairPatterns.branch || 0);
+        pending.repairVerdictText = `${repairTotals.degraded} 户比断纤前差 2 dB 以上（涉及 ${ponWithOpticalWarning} 个 PON 口），${REPAIR_PATTERN_TEXT[dominantPattern] || "请复核熔接"}。确认后再封盒。`;
         pending.message = "";
-      } else if (repairTotals?.notRecovered > 0 && !degradedSamples.length) {
+      } else if (pending.abnormalCount > 0 && repairTotals?.notRecovered > 0 && !degradedSamples.length) {
         pending.repairVerdict = "isolated";
-        pending.repairVerdictText = `已恢复用户的光功率与断纤前相当，但还有 ${repairTotals.notRecovered} 户断纤前在线、现在未恢复，请逐户排查。`;
+        pending.repairVerdictText = `已恢复用户的光功率与断纤前相当，但有 ${pending.abnormalCount} 个口存在多户未恢复（共 ${repairTotals.notRecovered} 户），请排查。`;
         pending.message = "";
-      } else if (pending.normal && repairTotals) {
+      } else if (repairTotals && pending.total > 0 && pending.abnormalCount === 0 && pending.outageCount === 0 && pending.incompleteCount === 0) {
         pending.repairVerdict = "pass";
         pending.repairVerdictText = `已恢复 ${repairTotals.recovered}/${repairTotals.total} 户，光功率与断纤前相当，熔接质量良好，可以封盒。`;
         pending.message = "🎉 恭喜你，所有 PON 都正常！";
@@ -1625,6 +1673,49 @@ export function createFeishuQueryApplication({
     const sameItem = (left) => left.village === item.village && (left.region?.name || "") === (item.region?.name || "");
     const items = [clone(item), ...(await readRecentPicks(openId, mode)).filter((left) => !sameItem(left))].slice(0, PON_PICKER_RECENT_LIMIT);
     recentPicks.set(key, { type: "pon-recent", items, expiresAt: new Date(Date.parse(now()) + PON_PICKER_RECENT_TTL_MS).toISOString() });
+  }
+
+  // —— 菜单“重复上次”：按用户记录最近一条文本查询或从整口大盘查看的用户详情（落库保存 90 天）——
+  const lastInputKey = (openId) => `last-input|${openId}`;
+
+  async function readLastInput(openId) {
+    if (!openId) return null;
+    const key = lastInputKey(openId);
+    await recentPicks.hydrate(key);
+    const saved = recentPicks.get(key);
+    return (saved?.text || saved?.kind === "onu-detail") ? clone(saved) : null;
+  }
+
+  async function rememberLastInput(event) {
+    const openId = String(event?.openId || "").trim();
+    const text = String(event?.rawText ?? event?.text ?? "").trim();
+    if (!openId || !text) return;
+    const prev = await readLastInput(openId);
+    const directChatId = event.kind === "direct" && event.chatId ? String(event.chatId) : (prev?.directChatId || "");
+    recentPicks.set(lastInputKey(openId), {
+      type: "last-input",
+      kind: "text",
+      text: text.slice(0, 500),
+      directChatId,
+      senderName: String(event.senderName || prev?.senderName || ""),
+      expiresAt: new Date(Date.parse(now()) + PON_PICKER_RECENT_TTL_MS).toISOString()
+    });
+  }
+
+  async function rememberLastOnuDetail(event, candidate) {
+    const openId = String(event?.openId || "").trim();
+    if (!openId || !candidate?.oltId || !candidate?.onu) return;
+    const prev = await readLastInput(openId);
+    // 回调事件不区分单聊/群聊，不能用回调 chatId 覆盖单聊 directChatId，避免私聊“重复上次”把结果错发进群。
+    const directChatId = prev?.directChatId || "";
+    recentPicks.set(lastInputKey(openId), {
+      type: "last-input",
+      kind: "onu-detail",
+      candidate: clone(candidate),
+      directChatId,
+      senderName: String(event.senderName || prev?.senderName || ""),
+      expiresAt: new Date(Date.parse(now()) + PON_PICKER_RECENT_TTL_MS).toISOString()
+    });
   }
 
   const recentLabel = (item) => (item.region ? `${item.village}·${item.region.name}` : item.village);
@@ -2351,13 +2442,13 @@ export function createFeishuQueryApplication({
   const application = {
     async handleMessage(event) {
       if (!validEvent(event)) throw new TypeError("Invalid Feishu message event.");
-      if (seenEvents.has(event.eventId)) return { duplicate: true };
-      seenEvents.add(event.eventId);
+      if (markEventSeen(event.eventId)) return { duplicate: true };
+      // 群聊只响应 @机器人 的消息；没有 @ 的群消息无论启用与否都直接忽略，不回复、不记审计。
+      if (event.kind === "group" && event.mentioned !== true) return { ignored: true };
       const state = await readState();
       if (!state.enabled) return reject(state, event, "disabled", "Feishu 查询子系统未启用");
-      // 群聊只响应 @机器人 的消息；没有 @ 的群消息不回复、不记审计。
-      if (event.kind === "group" && event.mentioned !== true) return { ignored: true };
       if (!rateAllowed(event)) return reject(state, event, "rate-limited", "请求过于频繁，请稍后重试");
+      await rememberLastInput(event);
 
       // 定额模式：说“定额模式”进入；进入后这个会话里的话都按定额 / 材料 / 管道理解，直到说“退出”。
       if (quotaMode && (isQuotaEntry(event.text) || quotaMode.isActive(event))) {
@@ -2718,8 +2809,7 @@ export function createFeishuQueryApplication({
 
     async handleCallback(event) {
       if (!validCallbackEvent(event)) throw new TypeError("Invalid Feishu callback event.");
-      if (seenEvents.has(event.eventId)) return { duplicate: true };
-      seenEvents.add(event.eventId);
+      if (markEventSeen(event.eventId)) return { duplicate: true };
       const state = await readState();
       if (event.verifiedByTransport !== true) {
         return reject(state, event, "invalid-callback", "回调未通过飞书传输校验");
@@ -2871,11 +2961,13 @@ export function createFeishuQueryApplication({
         (pending.type === "onu-history" && event.binding.action === "onu-history") ||
         (pending.type === "onu-primary-address-pon" && event.binding.action === "onu-primary-address-power") ||
         (pending.type === "village-pon-page" && event.binding.action === VILLAGE_PON_ACTION);
+      // 一级地址光功率结果（pon-detail）已升级为 JSON 2.0，不能 patch 覆写原 JSON 1.0 的 onu-detail 卡片，改为发新消息。
+      const replaceOpticalCard = pending.type === "onu-history";
       if (opticalQueryPending && event.messageId) {
         const loadingCandidate = pending.type === "village-pon-page"
           ? pending.candidates?.[event.binding.index]
           : null;
-        const replaceLoading = pending.type === "village-pon-page" ? undefined : replaceCallbackCardOptions(event);
+        const replaceLoading = replaceOpticalCard ? replaceCallbackCardOptions(event) : undefined;
         await send(event.chatId, opticalQueryLoadingReply(pending, loadingCandidate), replaceLoading);
       }
 
@@ -2885,9 +2977,7 @@ export function createFeishuQueryApplication({
       } catch {
         const reply = { kind: "retry-later", message: "只读数据服务暂不可用" };
         await appendAudit(state, event, "denied", { reason: reply.message });
-        if (opticalQueryPending) await send(event.chatId, reply,
-          pending.type === "village-pon-page" ? undefined : replaceCallbackCardOptions(event));
-        else await send(event.chatId, reply);
+        await send(event.chatId, reply);
         return reply;
       }
       const activeOltIds = new Set(olts.filter((olt) => olt.enabled).map((olt) => olt.oltId));
@@ -3076,6 +3166,55 @@ export function createFeishuQueryApplication({
         }
       }
       if (pending.type === "pon-detail-sort") {
+        if (event.binding.action === PON_ONU_DETAIL_ACTION) {
+          if (!scope.includes(pending.candidate?.oltId)) {
+            return reject(state, event, "denied", "候选不属于当前启用的 OLT");
+          }
+          const selectedOnuId = String(event.formValue?.onuId ?? "").trim();
+          const matchedOnu = (pending.detail?.onus ?? []).find((item) => String(item.onu?.onuId ?? "") === selectedOnuId);
+          if (!selectedOnuId || !matchedOnu) {
+            return reject(state, event, "invalid-callback", "请先在下拉框里选择一个用户再点击查看详情");
+          }
+          const coordinate = clone(matchedOnu.onu);
+          let targetCandidate = null;
+          if (typeof gateway.findUserByCoordinate === "function") {
+            try {
+              targetCandidate = await gateway.findUserByCoordinate({ oltId: pending.candidate.oltId, coordinate });
+            } catch {
+              targetCandidate = null;
+            }
+          }
+          if (!targetCandidate) {
+            targetCandidate = {
+              candidateId: `${pending.candidate.oltId}:${coordinate.chassis}/${coordinate.board}/${coordinate.pon}:${coordinate.onuId}`,
+              oltId: pending.candidate.oltId,
+              oltName: pending.candidate.oltName || "",
+              name: matchedOnu.name || "",
+              phone: "",
+              address: "",
+              loid: "",
+              mac: "",
+              primaryAddress: pending.candidate.address || "",
+              onu: coordinate
+            };
+          } else if (!targetCandidate.oltName && pending.candidate.oltName) {
+            targetCandidate = { ...targetCandidate, oltName: pending.candidate.oltName };
+          }
+          await rememberLastOnuDetail(event, targetCandidate);
+          let detail;
+          try {
+            detail = await readCandidateDetail("onu", targetCandidate);
+          } catch (detailError) {
+            const degraded = await degradedOnuDetailReply(targetCandidate, detailError, event.chatId);
+            await appendAudit(state, event, "allowed", { queryType: "read_onu_detail_from_pon", candidateId: targetCandidate.candidateId });
+            await send(event.chatId, degraded);
+            return degraded;
+          }
+          await appendAudit(state, event, "allowed", { queryType: "read_onu_detail_from_pon", candidateId: targetCandidate.candidateId });
+          const reply = detailReply("onu", targetCandidate, detail, { chatId: event.chatId });
+          await send(event.chatId, reply);
+          return reply;
+        }
         if (!PON_SORT_ACTIONS.has(event.binding.action)) {
           return reject(state, event, "invalid-callback", "排序动作不受支持");
         }
@@ -3108,7 +3247,7 @@ export function createFeishuQueryApplication({
         } catch {
           const reply = { kind: "retry-later", message: "一级地址光功率暂时读取失败，请稍后重试" };
           await appendAudit(state, event, "denied", { reason: reply.message });
-          await send(event.chatId, reply, replaceCallbackCardOptions(event));
+          await send(event.chatId, reply);
           return reply;
         }
         await appendAudit(state, event, "allowed", {
@@ -3116,7 +3255,7 @@ export function createFeishuQueryApplication({
           candidateId: pending.candidate.candidateId
         });
         const reply = detailReply("pon", pending.candidate, detail, { chatId: event.chatId });
-        await send(event.chatId, reply, replaceCallbackCardOptions(event));
+        await send(event.chatId, reply);
         return reply;
       }
       if (pending.type === "candidate-set" && event.binding.action === "candidate-page") {
@@ -3227,8 +3366,7 @@ export function createFeishuQueryApplication({
     if (!event || typeof event.openId !== "string" || !event.openId || typeof event.eventKey !== "string") {
       throw new TypeError("Invalid Feishu menu event.");
     }
-    if (event.eventId && seenEvents.has(event.eventId)) return { duplicate: true };
-    if (event.eventId) seenEvents.add(event.eventId);
+    if (event.eventId && markEventSeen(event.eventId)) return { duplicate: true };
     const state = await readState();
     if (!state.enabled) return { ignored: true };
     // 菜单“今天新装”（事件 ID：recent-installs）：列出今天的装机工单，发到用户单聊。
@@ -3262,6 +3400,72 @@ export function createFeishuQueryApplication({
         })).catch(() => {});
       }
       return reply;
+    }
+    // 菜单“重复上次”（事件 ID：repeat-last）：重放上一次文本查询，或重查上次从整口大盘点开的用户详情。
+    if (event.eventKey === REPEAT_LAST_MENU_KEY) {
+      const saved = await readLastInput(event.openId);
+      if (saved?.kind === "onu-detail" && saved.candidate?.oltId && saved.candidate?.onu) {
+        const scope = await enabledScope();
+        const sendTarget = saved.directChatId || event.openId;
+        const sendOpts = saved.directChatId ? {} : { receiveIdType: "open_id" };
+        if (!scope.includes(saved.candidate.oltId)) {
+          const reply = { kind: "denied", message: "上次查看的用户所属 OLT 已停用，请重新查询。" };
+          await send(sendTarget, reply, sendOpts);
+          return reply;
+        }
+        const label = saved.candidate.name
+          ? `${saved.candidate.name}（ONU ${saved.candidate.onu.onuId}）`
+          : `ONU ${saved.candidate.onu.onuId}`;
+        await send(sendTarget, { kind: "repeat-last-loading", message: `正在重复上次查询：${label}…` }, sendOpts);
+        let targetCandidate = clone(saved.candidate);
+        if (typeof gateway.findUserByCoordinate === "function") {
+          try {
+            const refreshed = await gateway.findUserByCoordinate({ oltId: targetCandidate.oltId, coordinate: targetCandidate.onu });
+            if (refreshed) targetCandidate = { ...refreshed, oltName: refreshed.oltName || targetCandidate.oltName || "" };
+          } catch {
+            // 保持上次保存的候选资料
+          }
+        }
+        const menuEvent = { ...event, chatId: sendTarget, kind: "direct" };
+        let reply;
+        try {
+          const detail = await readCandidateDetail("onu", targetCandidate);
+          reply = detailReply("onu", targetCandidate, detail, { chatId: saved.directChatId || undefined });
+        } catch (detailError) {
+          reply = await degradedOnuDetailReply(targetCandidate, detailError, saved.directChatId || undefined);
+        }
+        await appendAudit(state, menuEvent, "allowed", { queryType: "repeat_last_onu_detail", candidateId: targetCandidate.candidateId });
+        await send(sendTarget, reply, sendOpts);
+        if (typeof queryLearning?.record === "function") {
+          void Promise.resolve().then(() => queryLearning.record({
+            occurredAt: now(), openId: event.openId, chatId: sendTarget, chatType: "direct",
+            text: `菜单：重复上次（${targetCandidate.name || `ONU ${targetCandidate.onu.onuId}`}）`,
+            replyKind: reply?.kind || "", queryType: "repeat_last_onu_detail", decision: "allowed", durationMs: 0
+          })).catch(() => {});
+        }
+        return reply;
+      }
+      if (!saved?.text) {
+        const reply = { kind: "clarification", message: "还没有记录到你上一次发送的内容，请先发一条查询试试。" };
+        await send(event.openId, reply, { receiveIdType: "open_id" });
+        return reply;
+      }
+      if (!saved.directChatId) {
+        const reply = { kind: "clarification", message: `你上一次是在群里发送的“${saved.text}”。请先在单聊里发一次消息，之后就能用“重复上次”一键重查了。` };
+        await send(event.openId, reply, { receiveIdType: "open_id" });
+        return reply;
+      }
+      await send(saved.directChatId, { kind: "repeat-last-loading", message: `正在重复上次查询：${saved.text}…` });
+      const replayEvent = {
+        eventId: `${event.eventId || `repeat-${Date.now()}`}:repeat`,
+        kind: "direct",
+        openId: event.openId,
+        chatId: saved.directChatId,
+        text: saved.text,
+        senderName: saved.senderName || event.senderName || "",
+        verifiedByTransport: true
+      };
+      return application.handleMessage(replayEvent);
     }
     const topic = FEISHU_MENU_TOPICS[event.eventKey];
     if (!topic) return { ignored: true };
@@ -3326,7 +3530,7 @@ export function createFeishuQueryApplication({
     if (owned) eventMeta.set(event.eventId, {});
     const scope = { chatId: event?.chatId, replies: [] };
     try {
-      result = await logScope.run(scope, async () => handleMessageInner(validEvent(event) ? await applyAliases(event) : event));
+      result = await logScope.run(scope, async () => handleMessageInner(validEvent(event) ? { ...(await applyAliases(event)), rawText: event.text } : event));
       return result;
     } catch (error) {
       failed = error;

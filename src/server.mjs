@@ -447,6 +447,7 @@ export const feishuQueryLearning = feishuLearning;
 export const quotaService = createQuotaService({ repo: database });
 
 // 飞书资料修改申请（一级地址、村 / 小组 / 小区）：审批人在飞书同意后修改本地资料（由 Electron 主进程注入飞书应用）。
+let feishuEditRequesterNotifier = null;
 export const feishuEditRequests = createEditRequestService({
   getOlts: () => getOlts(),
   getEditApprover,
@@ -1212,6 +1213,8 @@ async function handleApi(req, res, url) {
     saveEditApprover,
     getFeishuKnownUsers,
     getEditRequests,
+    decideEditRequest: (input) => feishuEditRequests.decide(input),
+    notifyRequester: (request) => feishuEditRequesterNotifier?.(request),
     readBody,
     json
   })) {
@@ -1375,7 +1378,15 @@ export async function startServer(options = {}) {
       server.off("error", reject);
       const address = server.address();
       const actualPort = typeof address === "object" && address ? address.port : listenPort;
-      resolve({ server, host: listenHost, port: actualPort, url: `http://${listenHost}:${actualPort}`, gateway, auth });
+      resolve({
+        server,
+        host: listenHost,
+        port: actualPort,
+        url: `http://${listenHost}:${actualPort}`,
+        gateway,
+        auth,
+        setFeishuEditRequesterNotifier: (fn) => { feishuEditRequesterNotifier = typeof fn === "function" ? fn : null; }
+      });
     });
   });
 }

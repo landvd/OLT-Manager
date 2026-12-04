@@ -152,13 +152,63 @@ test("网关：村级查询区分主要口和零星口，命中区域时按区�
   assert.deepEqual(region.candidates.map((item) => [item.pon.pon, item.matchedUserCount]), [["1", 7]]);
 });
 
-test("网关：大村首次查询时自动发现并保存小组候选", async () => {
+test("网关：飞书查询不再自动向旧版小组字典写入待审核候选，仅返回已维护条目", async () => {
   const saved = [];
   const gateway = buildGateway({ saved });
-  const menu = await gateway.villageRegionMenu({ value: "示例村", oltIds: ["olt-a"] });
-  assert.equal(menu.discovered, true);
-  assert.equal(saved[0].village, "示例村");
+  const empty = await gateway.villageRegionMenu({ value: "示例村", oltIds: ["olt-a"] });
+  assert.equal(empty.discovered, false);
+  assert.equal(saved.length, 0);
+  assert.deepEqual(empty.regions, []);
+
+  const configured = buildGateway({
+    saved,
+    regions: [
+      { id: 1, village: "示例村", name: "上坊", status: "active", includeKeywords: ["示例村上坊"], excludeKeywords: [] },
+      { id: 2, village: "示例村", name: "下坊新村", status: "active", includeKeywords: ["示例村下坊新村"], excludeKeywords: [] }
+    ]
+  });
+  const menu = await configured.villageRegionMenu({ value: "示例村", oltIds: ["olt-a"] });
+  assert.equal(menu.discovered, false);
+  assert.equal(saved.length, 0);
   assert.deepEqual(menu.regions.map((item) => [item.name, item.userCount, item.ponCount]), [["上坊", 6, 1], ["下坊新村", 5, 1]]);
+});
+
+test("网关：非村名（如商圈/小区名）不自动发现为村，简写村名规范化为完整村名", async () => {
+  const saved = [];
+  const customUsers = [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      oltIp: "192.0.2.1", onuIndex: `1/1/1:${i + 1}`, username: `万达户${i + 1}`,
+      installationAddress: `测试镇万达广场${i + 1}栋`, village: "厚街村", villageGroup: "", community: ""
+    })),
+    ...Array.from({ length: 6 }, (_, i) => ({
+      oltIp: "192.0.2.1", onuIndex: `1/1/2:${i + 1}`, username: `三屯户${i + 1}`,
+      installationAddress: `测试镇三屯村上坊${i + 1}号`, village: "三屯村", villageGroup: "", community: ""
+    }))
+  ];
+  const gateway = createOltDataGateway({
+    getOlts: async () => olts,
+    getUsers: async () => customUsers,
+    getPonPorts: async () => [],
+    getDatasetRevision: async () => "rev",
+    listOnus: async () => [],
+    getOpticalNightlySamples: async () => [],
+    getVillageRegions: async () => [{ id: 1, village: "三屯村", name: "上坊", status: "active", includeKeywords: ["三屯村上坊"], excludeKeywords: [] }],
+    saveVillageRegionCandidates: async (village, candidates) => {
+      saved.push({ village, candidates });
+      return candidates.map((candidate, index) => ({ ...candidate, id: index + 1, status: "candidate" }));
+    },
+    now: () => new Date(2026, 9, 9, 12, 0)
+  });
+
+  const nonVillage = await gateway.villageRegionMenu({ value: "万达", oltIds: ["olt-a"] });
+  assert.equal(nonVillage.discovered, false);
+  assert.equal(saved.length, 0);
+
+  const shortVillage = await gateway.villageRegionMenu({ value: "三屯", oltIds: ["olt-a"] });
+  assert.equal(shortVillage.discovered, false);
+  assert.equal(shortVillage.village, "三屯村");
+  assert.equal(saved.length, 0);
+  assert.deepEqual(shortVillage.regions.map((item) => item.name), ["上坊"]);
 });
 
 test("网关：逐户对比读取夜间采样和实时数据，附带台账姓名", async () => {
@@ -395,7 +445,9 @@ test("飞书经进程内适配层调用真实网关：大村出小组菜单，�
   assert.equal(summary.village, "大村下坊");
   assert.equal(summary.repairSummary.totals.total, 6);
   assert.equal(summary.repairSummary.totals.degraded, 1);
-  assert.equal(summary.repairVerdict, "warning");
+  // 只有 1 户单户皮线变差归为用户侧提示，不把整村验收误判成橙色熔接警告。
+  assert.equal(summary.repairVerdict, "pass");
+  assert.equal(summary.userSideCount, 1);
   assert.equal(summary.dataFreshness.stale, false);
 });
 

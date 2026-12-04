@@ -49,7 +49,11 @@
           <el-table-column label="类型" width="70">
             <template #default="{ row }"><el-tag size="small" :type="row.kind === 'community' ? 'success' : 'primary'">{{ row.kind === "community" ? "小区" : "归村" }}</el-tag></template>
           </el-table-column>
-          <el-table-column prop="target" label="归属" min-width="100" />
+          <el-table-column label="归属" min-width="130">
+            <template #default="{ row }">
+              {{ row.target }}<span v-if="row.kind === 'community' && row.village" class="muted">（{{ row.village }}）</span>
+            </template>
+          </el-table-column>
           <el-table-column label="地址包含" min-width="140"><template #default="{ row }">{{ row.includeKeywords.join("，") }}</template></el-table-column>
           <el-table-column label="排除" min-width="90"><template #default="{ row }">{{ row.excludeKeywords.join("，") || "—" }}</template></el-table-column>
           <el-table-column label="操作" width="110">
@@ -131,6 +135,9 @@
           <el-autocomplete v-if="ruleEditor.kind === 'village'" v-model="ruleEditor.target" class="place-input" clearable :fetch-suggestions="suggestVillages" placeholder="例如：赤岭村（可直接输入）" />
           <el-input v-else v-model="ruleEditor.target" placeholder="例如：万达广场" />
         </el-form-item>
+        <el-form-item v-if="ruleEditor.kind === 'community'" label="所属村">
+          <el-autocomplete v-model="ruleEditor.village" class="place-input" clearable :fetch-suggestions="suggestVillages" placeholder="可选：例如 厚街村（留空则只标小区、不改村）" />
+        </el-form-item>
         <el-form-item label="地址包含">
           <el-input v-model="ruleEditor.include" type="textarea" :rows="2" placeholder="地址包含任一关键词即命中，用逗号分隔" />
         </el-form-item>
@@ -201,7 +208,7 @@ export default {
     const users = reactive({ total: 0, rows: [] });
     // 默认打开未归村清单，内勤直接看到待处理的户。
     const filters = reactive({ village: "", group: "", community: "", unassigned: true, includeEmpty: false, recommended: false, q: "" });
-    const ruleEditor = reactive({ visible: false, saving: false, previewing: false, id: 0, kind: "village", target: "", include: "", exclude: "", preview: null });
+    const ruleEditor = reactive({ visible: false, saving: false, previewing: false, id: 0, kind: "village", target: "", village: "", include: "", exclude: "", preview: null });
     const overrideEditor = reactive({ visible: false, saving: false, row: null, username: "", address: "", loid: "", village: "", villageGroup: "", community: "" });
 
     // 数据库记录的是 UTC（CURRENT_TIMESTAMP），显示成本地时间。
@@ -292,15 +299,21 @@ export default {
 
     function openRule(row, preset = null) {
       Object.assign(ruleEditor, row
-        ? { id: row.id, kind: row.kind, target: row.target, include: row.includeKeywords.join("，"), exclude: row.excludeKeywords.join("，") }
-        : { id: 0, kind: preset?.kind || "village", target: preset?.target || "", include: preset?.include || "", exclude: "" });
+        ? { id: row.id, kind: row.kind, target: row.target, village: row.village || "", include: row.includeKeywords.join("，"), exclude: row.excludeKeywords.join("，") }
+        : { id: 0, kind: preset?.kind || "village", target: preset?.target || "", village: preset?.village || "", include: preset?.include || "", exclude: "" });
       ruleEditor.preview = null;
       ruleEditor.visible = true;
       if (ruleEditor.include) void previewRule();
     }
 
     function rulePayload() {
-      return { kind: ruleEditor.kind, target: ruleEditor.target, includeKeywords: ruleEditor.include, excludeKeywords: ruleEditor.exclude };
+      return {
+        kind: ruleEditor.kind,
+        target: ruleEditor.target,
+        village: ruleEditor.kind === "community" ? ruleEditor.village : "",
+        includeKeywords: ruleEditor.include,
+        excludeKeywords: ruleEditor.exclude
+      };
     }
 
     async function previewRule() {

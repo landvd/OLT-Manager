@@ -158,8 +158,12 @@ test("资料修改申请：外勤在用户卡片提交，只有审批人能同�
   const approvalCard = renderReply(addressCard).content;
   assert.equal(approvalCard.schema, "2.0");
   const approvalForm = approvalCard.body.elements.find((element) => element.tag === "form");
-  const approvalButtons = approvalForm.elements[1].columns.map((column) => column.elements[0].behaviors[0].value.action);
-  assert.deepEqual(approvalButtons, ["edit-request-approve", "edit-request-reject"]);
+  const submitButtons = approvalForm.elements.filter((element) => element.form_action_type === "submit");
+  assert.equal(submitButtons.length, 1);
+  assert.equal(submitButtons[0].behaviors[0].value.action, "edit-request-approve");
+  const rejectButton = approvalCard.body.elements.find((element) => element.tag === "button" && element.behaviors?.[0]?.value?.action === "edit-request-reject");
+  assert.ok(rejectButton);
+  assert.equal(rejectButton.form_action_type, undefined);
   assert.equal(approvalForm.elements[0].default_value, "顺景大厦");
   // 同一张表单不能重复提交。
   const again = await callback("cb-4", "ou-1", "oc-direct", { token: form.form.token, index: 0, action: "onu-edit-submit" }, { primaryAddress: "顺景大厦", place: "" });

@@ -3,14 +3,20 @@
     <div class="page-head">
       <div>
         <h1>区域字典</h1>
-        <p>把大村拆成小组，飞书“查某村抢修情况”时先选小组，只检查该小组的 PON 口；“用户归属”里维护每户属于哪个村、小组、小区。</p>
+        <p>维护每户的村、小组、小区归属与小区规则；日常可直接在「PON 台账管理」或飞书「资料有误」里修改。</p>
       </div>
       <el-button v-if="page.tab === 'groups'" :loading="page.loading" @click="loadRegions">刷新</el-button>
     </div>
 
     <el-tabs v-model="page.tab">
-    <el-tab-pane label="小组字典" name="groups">
+    <el-tab-pane label="用户归属" name="places">
+      <UserPlacesPanel />
+    </el-tab-pane>
+    <el-tab-pane label="小组字典（旧版）" name="groups" lazy>
     <el-card shadow="never" class="content-card">
+      <p class="muted" style="margin: 0 0 10px;">
+        日常直接在「PON 台账管理」、飞书「资料有误」或「用户归属」里维护村 / 小组 / 小区即可；此处仅用于尚未按口维护的大村按地址临时拆组。
+      </p>
       <div class="region-toolbar">
         <el-input
           v-model="page.villageInput"
@@ -50,6 +56,7 @@
             </el-radio-group>
             <el-button size="small" :disabled="!page.selected.length" @click="bulkSetStatus('active')">通过所选</el-button>
             <el-button size="small" :disabled="!page.selected.length" @click="bulkSetStatus('rejected')">驳回所选</el-button>
+            <el-button size="small" type="danger" plain :disabled="!page.selected.length" @click="bulkRemove">删除所选</el-button>
             <el-button size="small" type="primary" @click="openEditor(null)">新增小组</el-button>
           </div>
         </div>
@@ -100,9 +107,6 @@
         </el-table-column>
       </el-table>
     </el-card>
-    </el-tab-pane>
-    <el-tab-pane label="用户归属" name="places" lazy>
-      <UserPlacesPanel />
     </el-tab-pane>
     </el-tabs>
 
@@ -197,7 +201,7 @@ export default {
     const ctx = useAppContext();
     const { fieldRepairApi } = ctx;
     const page = reactive({
-      tab: "groups",
+      tab: "places",
       villageInput: "",
       village: "",
       villageUsers: 0,
@@ -379,9 +383,24 @@ export default {
       }
     }
 
+    async function bulkRemove() {
+      const rows = [...page.selected];
+      if (!rows.length) return;
+      try {
+        await ElMessageBox.confirm(`确认删除已选的 ${rows.length} 条小组记录？`, "批量删除小组", { type: "warning" });
+        for (const row of rows) await fieldRepairApi.deleteRegion(row.id);
+        page.selected = [];
+        ElMessage.success(`已删除 ${rows.length} 条记录`);
+        await loadRegions();
+      } catch (error) {
+        if (error === "cancel" || error === "close") return;
+        ElMessage.error(error.message || "批量删除失败");
+      }
+    }
+
     onMounted(loadRegions);
 
-    return { ...ctx, page, editor, ponEditor, openPons, savePons, visibleRegions, statusCount, statusTag, loadRegions, openVillage, discover, setStatus, bulkSetStatus, openEditor, saveEditor, removeRegion };
+    return { ...ctx, page, editor, ponEditor, openPons, savePons, visibleRegions, statusCount, statusTag, loadRegions, openVillage, discover, setStatus, bulkSetStatus, bulkRemove, openEditor, saveEditor, removeRegion };
   }
 };
 </script>

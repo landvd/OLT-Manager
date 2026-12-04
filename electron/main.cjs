@@ -46,6 +46,8 @@ let serverConversationLogRecorder = null;
 const terminalSessions = new Map();
 let stagedManualUpdate;
 let pendingShowMainWindow = false;
+let isQuitting = false;
+let creatingWindowPromise = null;
 
 async function chooseManualUpdate() {
   const picked = await dialog.showOpenDialog(mainWindow, {
@@ -176,8 +178,17 @@ async function startApp() {
     appendDiagnostics("auto update failed", error?.stack || error?.message || String(error));
   }
   if (handedOver) return;
-  await createWindow();
-  startupInProgress = false;
+  try {
+    await createWindow();
+  } catch (error) {
+    appendDiagnostics("createWindow failed", error?.stack || error?.message || String(error));
+    if (process.env.OLT_MANAGER_CONFIRM_UPDATE) {
+      app.exit(1);
+      return;
+    }
+  } finally {
+    startupInProgress = false;
+  }
 }
 
 async function readAutoUpdateSettings() {
@@ -284,7 +295,7 @@ function createTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "显示 OLT Manager", click: showMainWindow },
     { type: "separator" },
-    { label: "退出", click: () => app.quit() }
+    { label: "退出", click: () => { isQuitting = true; app.quit(); } }
   ]));
   tray.on("click", showMainWindow);
 }
@@ -452,6 +463,11 @@ async function initializeFeishu() {
         readSecret: (reference) => feishuCredentialStore.readSecret(reference),
         onMessage: dispatch,
         log: (message, detail) => appendDiagnostics(message, detail)
+      });
+      serverHandle?.setFeishuEditRequesterNotifier?.(async (request) => {
+        if (!request?.requesterChatId) return;
+        const { oltIp: _oltIp, ...safeRequest } = request;
+        await runtime.sendReply(request.requesterChatId, { kind: "edit-request-notice", request: safeRequest });
       });
       return runtime;
     }
@@ -937,17 +953,31 @@ function closeRuntimeResources() {
 }
 
 async function createWindow() {
+  if (creatingWindowPromise) return creatingWindowPromise;
+  creatingWindowPromise = createWindowInner().finally(() => {
+    creatingWindowPromise = null;
+  });
+  return creatingWindowPromise;
+}
+
+async function createWindowInner() {
   try {
     serverHandle = await startLocalServer();
     appendDiagnostics("local server started", serverHandle.url);
   } catch (error) {
     appendDiagnostics("local server failed", error?.stack || error?.message || String(error));
+    // 自动更新后的首次验证启动若失败，跳过阻塞弹窗直接退出，让监督进程立即回滚旧版本。
+    if (process.env.OLT_MANAGER_CONFIRM_UPDATE) {
+      app.exit(1);
+      return;
+    }
     await dialog.showMessageBox({
       type: "error",
       title: "OLT Manager 启动失败",
       message: "本地服务启动失败",
       detail: `${error.message || String(error)}\n\n诊断日志：${diagnosticsPath()}`
     });
+    isQuitting = true;
     app.quit();
     return;
   }
@@ -982,6 +1012,13 @@ async function createWindow() {
   mainWindow.on("minimize", (event) => {
     event.preventDefault();
     mainWindow.hide();
+  });
+  // 点右上角关闭时隐藏到右下角系统托盘，保持飞书机器人与夜间采集后台运行；彻底关闭请右键托盘选“退出”。
+  mainWindow.on("close", (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -1048,6 +1085,7 @@ if (!singleInstanceLock) {
   });
 
   app.on("before-quit", (event) => {
+    isQuitting = true;
     event.preventDefault();
     void closeRuntimeResources().then(() => app.exit(0));
   });

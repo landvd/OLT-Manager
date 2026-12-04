@@ -91,9 +91,15 @@ export async function handleFieldRepairRoutes(req, res, url, {
     }
     if (req.method === "POST" && pathname === "/api/village-regions/discover") {
       const body = await readBody(req);
-      const village = normalizeAddressText(body.village);
+      let village = normalizeAddressText(body.village);
       if (village.length < 2) throw Object.assign(new Error("请输入村名，例如“厚街村”。"), { status: 400 });
       const { users, transfers } = await regionContext();
+      // 管理员输入简写（如“溪头”）时，若台账中存在“溪头村/溪头社区”，自动补全为完整村名，避免截出“村东”这类脏小组名。
+      if (!/(?:村|社区|居委会)$/u.test(village)) {
+        const canonical = [`${village}村`, `${village}社区`].find((candidate) =>
+          users.some((user) => normalizeAddressText(user?.village) === candidate || addressInVillage(user?.installationAddress, candidate, transfers)));
+        if (canonical) village = canonical;
+      }
       const discovered = discoverVillageSubgroups(users, village, { transfers });
       if (!discovered.matchedUsers) throw Object.assign(new Error(`合并台账中没有找到地址包含“${village}”的用户。`), { status: 404 });
       const saved = await saveVillageRegionCandidates(village, discovered.candidates);

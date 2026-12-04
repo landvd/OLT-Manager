@@ -246,6 +246,15 @@ export function createInProcessFeishuGateway({ gateway }) {
       return result;
     },
 
+    async findUserByCoordinate(request) {
+      if (!onuReadRequest(request)) invalid("invalid user coordinate lookup request");
+      if (typeof gateway.findUserByCoordinate !== "function") return null;
+      const result = await gateway.findUserByCoordinate(request);
+      if (result === null || result === undefined) return null;
+      validateCandidate(result, { oltIds: [request.oltId] });
+      return result;
+    },
+
     async readOnuStatus(request) {
       if (!onuReadRequest(request)) invalid("invalid ONU status request");
       const result = await gateway.readOnuStatus(request);
@@ -406,6 +415,7 @@ export function createInProcessFeishuGateway({ gateway }) {
       if (!result || !text(result.status)) invalid("invalid PON repair comparison result");
       if (result.status === "no-baseline") return result;
       if (!result.counts || REPAIR_COUNT_FIELDS.some((field) => !Number.isInteger(result.counts[field]) || result.counts[field] < 0) ||
+          (result.counts.powerOff !== undefined && (!Number.isInteger(result.counts.powerOff) || result.counts.powerOff < 0)) ||
           !Array.isArray(result.degraded) || !Array.isArray(result.notRecovered)) {
         invalid("invalid PON repair comparison result");
       }

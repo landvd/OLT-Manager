@@ -263,6 +263,15 @@
               <span v-if="row.approverName" class="muted"> {{ row.approverName }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="操作" width="120">
+            <template #default="{ row }">
+              <template v-if="row.status === 'pending'">
+                <el-button link type="primary" @click="approveEditRequest(row)">同意</el-button>
+                <el-button link type="danger" @click="rejectEditRequest(row)">驳回</el-button>
+              </template>
+              <span v-else class="muted">-</span>
+            </template>
+          </el-table-column>
         </el-table>
       </template>
 
@@ -618,6 +627,40 @@ export default {
       }
     }
 
+    async function approveEditRequest(row) {
+      try {
+        const { value } = await ElMessageBox.prompt("确认最终修改值（可直接确定，或先微调再同意）：", "同意资料修改", {
+          inputValue: row.proposedValue || "",
+          confirmButtonText: "同意",
+          cancelButtonText: "取消"
+        });
+        const result = await feishuLearningApi.decideEditRequest(row.id, { approve: true, value: String(value ?? "").trim() });
+        ElMessage.success(result?.outcome?.message || "已同意并更新本地资料");
+        await reloadEdits();
+      } catch (error) {
+        if (error === "cancel" || error === "close") return;
+        ElMessage.error(error.message || "审批失败");
+        await reloadEdits().catch(() => {});
+      }
+    }
+
+    async function rejectEditRequest(row) {
+      try {
+        await ElMessageBox.confirm(`确认驳回「${row.proposedValue || ""}」这条修改申请？`, "驳回资料修改", {
+          type: "warning",
+          confirmButtonText: "驳回",
+          cancelButtonText: "取消"
+        });
+        await feishuLearningApi.decideEditRequest(row.id, { approve: false });
+        ElMessage.success("已驳回");
+        await reloadEdits();
+      } catch (error) {
+        if (error === "cancel" || error === "close") return;
+        ElMessage.error(error.message || "驳回失败");
+        await reloadEdits().catch(() => {});
+      }
+    }
+
     async function reload() {
       if (page.tab === "logs") {
         await reloadLogs(0);
@@ -707,7 +750,7 @@ export default {
 
     onMounted(reload);
 
-    return { ...ctx, PAGE_SIZE, INTENT_LABELS, page, editor, edits, saveApprover, debug, reloadDebug, openDebug, copyDebug, exportDebug, debugChannelLabel, debugChannelTag, debugStepLabel, formatFullTime, shortId, outcomeTag, replyLabel, sourceLabel, intentLabel, queryTypeLabel, formatTime, formatDuration, percent, aliasFrom, reload, reloadLogs, filterPerson, viewPersonLogs, editName, openSuggestionEditor, saveSuggestion, reviewSuggestion, removeSuggestion };
+    return { ...ctx, PAGE_SIZE, INTENT_LABELS, page, editor, edits, saveApprover, approveEditRequest, rejectEditRequest, debug, reloadDebug, openDebug, copyDebug, exportDebug, debugChannelLabel, debugChannelTag, debugStepLabel, formatFullTime, shortId, outcomeTag, replyLabel, sourceLabel, intentLabel, queryTypeLabel, formatTime, formatDuration, percent, aliasFrom, reload, reloadLogs, filterPerson, viewPersonLogs, editName, openSuggestionEditor, saveSuggestion, reviewSuggestion, removeSuggestion };
   }
 };
 </script>

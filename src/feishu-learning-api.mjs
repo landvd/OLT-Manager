@@ -57,6 +57,12 @@ export function createFeishuLearningApi({ request } = {}) {
       const params = new URLSearchParams({ limit: String(limit) });
       if (status) params.set("status", status);
       return request(`/api/feishu/edit-requests?${params}`);
+    },
+    decideEditRequest(requestId, { approve, value } = {}) {
+      return request(`/api/feishu/edit-requests/${id(requestId)}/decide`, {
+        method: "POST",
+        ...json({ approve: Boolean(approve), ...(value !== undefined ? { value } : {}) })
+      });
     }
   });
 }

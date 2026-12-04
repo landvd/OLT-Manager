@@ -420,8 +420,16 @@ export function createMergedOnuSyncRuntime({
   async function fail({ runId, operation, startedAt, backup, networkCount = 0, nmseCount = 0, error }) {
     const message = syncErrorMessage(error, operation);
     if (error?.status === 401) {
-      remoteSessionState.clearNmseSession();
-      remoteSessionState.clearOssNgbSession();
+      const code = String(error?.code || "");
+      const phase = String(state.phase || "");
+      const isOss = operation === "network" || code.startsWith("OSS_") || phase.includes("network");
+      const isNmse = operation === "nmse" || code.startsWith("NMSE_") || phase.includes("nmse");
+      if (isOss && !isNmse) remoteSessionState.clearOssNgbSession();
+      else if (isNmse && !isOss) remoteSessionState.clearNmseSession();
+      else {
+        remoteSessionState.clearNmseSession();
+        remoteSessionState.clearOssNgbSession();
+      }
     }
     if (runId) {
       try {
@@ -434,11 +442,17 @@ export function createMergedOnuSyncRuntime({
         // Preserve the original operation error if recovery-state persistence fails.
       }
     }
-    await refreshRecoveryState();
-    setState({ running: false, status: "failed", phase: "failed", error: message, completedAt: new Date().toISOString() });
+    // 先重置运行状态，再刷新恢复视图并兜底异常，避免数据库忙/IO 错误导致 state.running 永久卡死。
+    const completedAt = new Date().toISOString();
+    setState({ running: false, status: "failed", phase: "failed", error: message, completedAt });
+    try {
+      await refreshRecoveryState();
+    } catch {
+      // 保留原始失败原因，不让恢复状态查询失败阻塞状态复位。
+    }
     if (backup) {
       try {
-        await recordMergedOnuSyncFailure({ runId: `failed-${randomUUID()}`, operation, networkCount, nmseCount, backup, error: message, startedAt, completedAt: new Date().toISOString() });
+        await recordMergedOnuSyncFailure({ runId: `failed-${randomUUID()}`, operation, networkCount, nmseCount, backup, error: message, startedAt, completedAt });
       } catch {
         // Keep the original sync failure visible if audit persistence also fails.
       }

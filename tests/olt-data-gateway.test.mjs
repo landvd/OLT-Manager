@@ -44,6 +44,7 @@ test("projects only safe OLT metadata and declares a read-only v1 contract", asy
     capabilities: [
       "listOlts",
       "queryUsers",
+      "findUserByCoordinate",
       "readOnuStatus",
       "readOnuDetail",
       "readOnuHistory",

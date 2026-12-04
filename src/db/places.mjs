@@ -19,6 +19,7 @@ function mapRule(row) {
     id: Number(row.id),
     kind: row.kind,
     target: row.target,
+    village: row.village || "",
     includeKeywords: parseList(row.include_json),
     excludeKeywords: parseList(row.exclude_json),
     note: row.note || "",
@@ -68,8 +69,8 @@ export async function getPlaceRules() {
 
 export async function createPlaceRule(input = {}) {
   const rule = normalizePlaceRule(input);
-  const [row] = await query(`INSERT INTO place_rules (kind, target, include_json, exclude_json, note)
-VALUES (${[rule.kind, rule.target, JSON.stringify(rule.includeKeywords), JSON.stringify(rule.excludeKeywords), String(input.note || "").slice(0, 200)].map(sqlQuote).join(", ")})
+  const [row] = await query(`INSERT INTO place_rules (kind, target, village, include_json, exclude_json, note)
+VALUES (${[rule.kind, rule.target, rule.village, JSON.stringify(rule.includeKeywords), JSON.stringify(rule.excludeKeywords), String(input.note || "").slice(0, 200)].map(sqlQuote).join(", ")})
 RETURNING *;`);
   return mapRule(row);
 }
@@ -80,6 +81,7 @@ export async function updatePlaceRule(id, input = {}) {
   if (!current) throw Object.assign(new Error("规则不存在。"), { status: 404 });
   const rule = normalizePlaceRule({ ...mapRule(current), ...input });
   const [row] = await query(`UPDATE place_rules SET kind = ${sqlQuote(rule.kind)}, target = ${sqlQuote(rule.target)},
+village = ${sqlQuote(rule.village)},
 include_json = ${sqlQuote(JSON.stringify(rule.includeKeywords))}, exclude_json = ${sqlQuote(JSON.stringify(rule.excludeKeywords))},
 note = ${sqlQuote(String(input.note ?? current.note ?? "").slice(0, 200))}, updated_at = CURRENT_TIMESTAMP
 WHERE id = ${ruleId} RETURNING *;`);

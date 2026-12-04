@@ -54,7 +54,9 @@ export async function collectOltRowsByPon({ pons = [], readPon, concurrency = 2,
       try {
         const result = await readPon(pon);
         const ponRows = (Array.isArray(result) ? result : []).filter((row) =>
-          String(row?.board ?? row?.slot ?? "") === pon.board && String(row?.pon ?? "") === pon.pon);
+          (row?.chassis === undefined || row?.chassis === "" || String(row.chassis) === pon.chassis) &&
+          String(row?.board ?? row?.slot ?? "") === pon.board &&
+          String(row?.pon ?? "") === pon.pon);
         if (ponRows.length) rows.push(...ponRows);
         else {
           emptyPons += 1;
@@ -76,11 +78,18 @@ export async function collectOltRowsByPon({ pons = [], readPon, concurrency = 2,
   return { rows, ponCount: pons.length, emptyPons, failedPons, missingWithUsers: missingWithUsers.sort(), fallbackPons };
 }
 
-/** 从网管二期行里挑出要补的口（按板卡 + PON 匹配；pons 为空表示整台 OLT 都要补）。 */
+/** 从网管二期行里挑出要补的口（优先按机框 + 板卡 + PON 匹配；行缺少机框时退回板卡 + PON；pons 为空表示整台 OLT 都要补）。 */
 export function selectFallbackRows(rows = [], pons = null) {
-  const wanted = Array.isArray(pons) ? new Set(pons.map((pon) => `${pon.board}/${pon.pon}`)) : null;
-  return (Array.isArray(rows) ? rows : []).filter((row) =>
-    !wanted || wanted.has(`${String(row?.board ?? row?.slot ?? "")}/${String(row?.pon ?? "")}`));
+  if (!Array.isArray(pons)) return Array.isArray(rows) ? rows : [];
+  const wantedWithChassis = new Set(pons.map((pon) => `${pon.chassis ?? ""}/${pon.board}/${pon.pon}`));
+  const wantedByBoardPon = new Set(pons.map((pon) => `${pon.board}/${pon.pon}`));
+  return (Array.isArray(rows) ? rows : []).filter((row) => {
+    const board = String(row?.board ?? row?.slot ?? "");
+    const pon = String(row?.pon ?? "");
+    const chassis = row?.chassis === undefined || row?.chassis === null ? "" : String(row.chassis);
+    if (chassis !== "") return wantedWithChassis.has(`${chassis}/${board}/${pon}`);
+    return wantedByBoardPon.has(`${board}/${pon}`);
+  });
 }
 
 /** 下一次整点采集时间（本机时区）。 */
@@ -162,8 +171,9 @@ export function createOpticalBaselineScheduler({
     const runId = await beginRun({ sampleDate, trigger, startedAt: startedAt.toISOString() });
     let oltCount = 0;
     let failedOltCount = 0;
-    // SNMP 整台失败、但已用网管二期补上的 OLT 数：结果记为部分成功。
+    // SNMP 整台失败但已用网管二期补上的 OLT 数，或单台存在部分口失败/缺失的 OLT 数：结果记为 partial。
     let fallbackOltCount = 0;
+    let partialOltCount = 0;
     let onuCount = 0;
     const errors = [];
     try {
@@ -213,11 +223,15 @@ export function createOpticalBaselineScheduler({
           onuCount += Number(stored?.count || 0);
           // 只提示合并台账里有用户却没返回数据的口；纯空口不再逐晚报出。
           const missing = Array.isArray(result?.missingWithUsers) ? result.missingWithUsers : [];
+          const hasPartialFailure = missing.length > 0 || Number(result?.failedPons || 0) > 0;
+          if (hasPartialFailure) partialOltCount += 1;
           if (missing.length) {
             const sample = missing.slice(0, 5).join("、");
             errors.push(`${label}：${missing.length} 个有用户的 PON 口未返回数据（${sample}${missing.length > 5 ? " 等" : ""}）${fallbackNote ? `，${fallbackNote}` : ""}`);
           } else if (fallbackNote) {
             errors.push(`${label}：部分 PON 口读取失败，${fallbackNote}`);
+          } else if (Number(result?.failedPons || 0) > 0) {
+            errors.push(`${label}：${result.failedPons} 个 PON 口读取失败`);
           }
         } catch (error) {
           failedOltCount += 1;
@@ -227,7 +241,7 @@ export function createOpticalBaselineScheduler({
       }
       progress = null;
       const status = oltCount === 0 ? "failed"
-        : failedOltCount === 0 && fallbackOltCount === 0 ? "success"
+        : failedOltCount === 0 && fallbackOltCount === 0 && partialOltCount === 0 ? "success"
         : failedOltCount < oltCount ? "partial" : "failed";
       await finishRun({ id: runId, status, oltCount, failedOltCount, onuCount, error: oltCount === 0 ? "没有已启用的 OLT" : errors.join("；"), completedAt: now().toISOString() });
       return { status, sampleDate, oltCount, failedOltCount, onuCount, errors };

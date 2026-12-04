@@ -320,3 +320,30 @@ test("第二步：村级抢修 PON 口、小组菜单、弱光、抽样按归属
   const sample = await gateway.sampleVillagePonOnlineUser({ value: "丰泰小区", oltIds: ["olt-1"], oltId: "olt-1", pon: { chassis: "1", board: "2", pon: "12" }, random: () => 0 });
   assert.equal(sample.candidate.name, "户1/2/12:1");
 });
+
+test("小区规则可同时指定所属村：一次规则完成设为小区和归村", async () => {
+  await db.initDb();
+  const created = await db.createPlaceRule({
+    kind: "community",
+    target: "万达广场",
+    village: "厚街村",
+    includeKeywords: "万达广场，万达公寓"
+  });
+  assert.equal(created.kind, "community");
+  assert.equal(created.target, "万达广场");
+  assert.equal(created.village, "厚街村");
+
+  const updated = await db.updatePlaceRule(created.id, { village: "三屯村" });
+  assert.equal(updated.village, "三屯村");
+
+  const rows = [
+    { oltIp: "10.0.0.1", chassis: "1", board: "1", pon: "1", onuId: "1", loid: "L1", installationAddress: "广东省东莞市厚街镇万达广场5栋18楼" },
+    { oltIp: "10.0.0.1", chassis: "1", board: "1", pon: "1", onuId: "2", loid: "L2", installationAddress: "广东省东莞市厚街镇万达公寓3栋" }
+  ];
+  const assigned = places.computePlaceAssignments(rows, { rules: [created] });
+  assert.deepEqual(
+    assigned.map((item) => [item.village, item.community, item.placeSource]),
+    [["厚街村", "万达广场", "rule"], ["厚街村", "万达广场", "rule"]]
+  );
+  await db.deletePlaceRule(created.id);
+});

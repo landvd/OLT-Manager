@@ -63,6 +63,24 @@ test("基线取断纤当晚之前的最近 7 晚，跳过整口离线的夜晚�
   assert.equal(baselines.get("2").rxDbm, -22);
 });
 
+test("超过 3 天的历史旧断纤只跳过断纤夜本身，不丢弃修复后的近期健康基线", () => {
+  const recent7 = ["2026-10-03", "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08", "2026-10-09"];
+  const samples = [
+    ...nightly("1", ["2026-10-01"], { rx: -28 }),
+    ...nightly("2", ["2026-10-01"], { rx: -28 }),
+    ...nightly("1", ["2026-10-02"], { phase: "offline" }),
+    ...nightly("2", ["2026-10-02"], { phase: "offline" }),
+    ...nightly("1", recent7, { rx: -19 }),
+    ...nightly("2", recent7, { rx: -20 })
+  ];
+  const window = selectBaselineNights(samples, { today: "2026-10-10" });
+  assert.equal(window.outageNight, "");
+  assert.deepEqual(window.nights, recent7);
+  const { baselines } = buildOnuBaselines(samples, { today: "2026-10-10" });
+  assert.equal(baselines.get("1").rxDbm, -19);
+  assert.equal(baselines.get("2").rxDbm, -20);
+});
+
 test("没有断纤夜时取今天之前最近 7 晚的中位数", () => {
   const samples = [
     ...nightly("1", ["2026-10-01", "2026-10-02"], { rx: -30 }),
@@ -96,13 +114,36 @@ test("逐户对比：变差 2 dB 以上、未恢复、断纤前已离线分别�
   ];
   const result = comparePonRepair({ liveRows, samples, users, today: "2026-10-09" });
   assert.equal(result.status, "compared");
-  assert.deepEqual(result.counts, { total: 6, recovered: 4, normal: 0, slight: 0, degraded: 3, offlineBefore: 1, notRecovered: 1, offlineUnknown: 0, noBaseline: 1 });
+  assert.deepEqual(result.counts, { total: 6, recovered: 4, normal: 0, slight: 0, degraded: 3, offlineBefore: 1, powerOff: 0, notRecovered: 1, offlineUnknown: 0, noBaseline: 1 });
   assert.equal(result.pattern, "trunk");
   assert.deepEqual(result.degraded.map((item) => [item.onuId, item.delta]), [["3", -3.1], ["1", -3], ["2", -2.5]]);
   assert.equal(result.degraded[1].name, "甲");
   assert.deepEqual(result.notRecovered, [{ onuId: "4", name: "丁", address: "示例村一巷4号", phone: "13800000004", before: -22 }]);
   assert.equal(result.baselineFrom, "2026-10-01");
   assert.equal(result.baselineTo, "2026-10-07");
+});
+
+test("逐户对比：过滤 0 / 正值异常光功率基线，且用户掉电（dyinggasp）不计入未恢复", () => {
+  assert.equal(parseRxDbm("5.15 dBm"), null);
+  assert.equal(parseRxDbm("0.00 dBm"), null);
+  assert.equal(parseRxDbm("-5.00 dBm"), null);
+  assert.equal(parseRxDbm("-19.50 dBm"), -19.5);
+  const samples = [
+    ...nightly("1", WEEK, { rx: 5.15 }),
+    ...nightly("2", WEEK, { rx: -20 }),
+    ...nightly("3", WEEK, { rx: -21 })
+  ];
+  const liveRows = [
+    { onuId: "1", phase: "working", rxPower: "-21.74 dBm" },
+    { onuId: "2", phase: "dyinggasp", rxPower: "N/A" },
+    { onuId: "3", phase: "working", rxPower: "-21.20 dBm" }
+  ];
+  const result = comparePonRepair({ liveRows, samples, today: "2026-10-09" });
+  assert.equal(result.counts.degraded, 0);
+  assert.equal(result.counts.notRecovered, 0);
+  assert.equal(result.counts.powerOff, 1);
+  assert.equal(result.counts.noBaseline, 1);
+  assert.equal(result.pattern, "none");
 });
 
 test("逐户对比：只有一户变差判断为入户段，两户以上但未过半判断为分支段", () => {

@@ -1427,6 +1427,16 @@ CREATE TABLE IF NOT EXISTS feishu_card_bindings (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_feishu_card_bindings_expires ON feishu_card_bindings (expires_at);`
+  },
+  {
+    version: 34,
+    name: "place-rule-village",
+    checksum: "olt-manager-place-rule-village-v34",
+    // 小区批量规则支持同时指定所属村，一次规则即可完成“设为小区 + 归入某村”。
+    up: async ({ query }) => {
+      const columns = (await query("PRAGMA table_info(place_rules);")).map((column) => column.name);
+      return columns.includes("village") ? "SELECT 1;" : "ALTER TABLE place_rules ADD COLUMN village TEXT NOT NULL DEFAULT '';";
+    }
   }
 ];
 

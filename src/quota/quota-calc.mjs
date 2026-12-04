@@ -181,12 +181,20 @@ export function calculatePipeQuantities({ trench = {}, jacking = {}, wells = [],
   return [...result].map(([code, quantity]) => ({ code, quantity: roundTo(quantity, 6) })).filter((line) => line.quantity > 0);
 }
 
-/** 土质比例：未给出的项按 0；坚石 = 1 − 其余之和（与计算器一致）；全为 0 时用默认值。 */
+/** 土质比例：未给出的项按 0；前四项超过 1 时等比归一化为 1；否则坚石 = 1 − 其余之和（与计算器一致）；全为 0 时用默认值。 */
 export function normalizeSoil(soil = DEFAULT_SOIL) {
   const source = soil && Object.keys(soil).length ? soil : DEFAULT_SOIL;
   const ratios = Object.fromEntries(PIPE_SOILS.map((item) => [item.key, Math.max(0, Number(source[item.key]) || 0)]));
   const others = ratios.普通土 + ratios.硬土 + ratios.砂砾土 + ratios.软石;
   if (others <= 0 && ratios.坚石 <= 0) return normalizeSoil(DEFAULT_SOIL);
+  if (others > 1) {
+    ratios.普通土 = roundTo(ratios.普通土 / others, 6);
+    ratios.硬土 = roundTo(ratios.硬土 / others, 6);
+    ratios.砂砾土 = roundTo(ratios.砂砾土 / others, 6);
+    ratios.软石 = Math.max(0, roundTo(1 - ratios.普通土 - ratios.硬土 - ratios.砂砾土, 6));
+    ratios.坚石 = 0;
+    return ratios;
+  }
   ratios.坚石 = Math.max(0, roundTo(1 - others, 6));
   return ratios;
 }

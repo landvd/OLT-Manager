@@ -513,6 +513,7 @@ test("production runtime renders PON status as a bounded dashboard card", () => 
     }
   });
   assert.equal(result.msgType, "interactive");
+  assert.equal(result.content.schema, "2.0");
   assert.equal(result.content.header.title.content, "整口 ONU 状态大盘");
   const serialized = JSON.stringify(result.content);
   assert.match(serialized, /ONU 总数/);
@@ -520,13 +521,28 @@ test("production runtime renders PON status as a bounded dashboard card", () => 
   assert.match(serialized, /未关联用户/);
   assert.match(serialized, /按光功率排序/);
   assert.match(serialized, /按 ONU ID 排序/);
+  assert.match(serialized, /查看用户详情/);
   assert.match(serialized, /读取时间：2026-08-05 08:00:01/);
   assert.ok(serialized.indexOf("ONU 2") < serialized.indexOf("ONU 3"));
   assert.ok(serialized.indexOf("ONU 3") < serialized.indexOf("ONU 1"));
-  const action = result.content.elements.find((element) => element.tag === "action");
-  assert.ok(result.content.elements.indexOf(action) > result.content.elements.findIndex((element) =>
-    element.text?.content?.includes("读取时间")));
-  assert.deepEqual(action.actions.map((button) => button.value), [
+  const elements = result.content.body.elements;
+  const detailForm = elements.find((element) => element.tag === "form" && element.name === "pon_onu_detail_form");
+  assert.ok(detailForm);
+  const select = detailForm.elements.find((element) => element.tag === "select_static");
+  assert.deepEqual(select.options.map((option) => option.value), ["2", "3", "1"]);
+  const formSubmit = detailForm.elements.find((element) => element.form_action_type === "submit");
+  assert.deepEqual(formSubmit.behaviors[0].value, {
+    token: "pon-sort-token",
+    index: 0,
+    action: "pon-onu-detail",
+    expiresAt: "2026-08-05T00:05:00.000Z"
+  });
+  const sortRow = elements.find((element) => element.tag === "column_set" &&
+    element.columns?.some((column) => column.elements?.[0]?.behaviors?.[0]?.value?.action === "pon-sort-power"));
+  assert.ok(sortRow);
+  assert.ok(elements.indexOf(sortRow) > elements.findIndex((element) =>
+    element.content?.includes("读取时间")));
+  assert.deepEqual(sortRow.columns.map((column) => column.elements[0].behaviors[0].value), [
     {
       token: "pon-sort-token",
       index: 0,

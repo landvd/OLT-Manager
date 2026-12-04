@@ -174,17 +174,22 @@ export function createQuotaService({ repo, now = () => new Date() }) {
     const budgets = await repo.listBudgets({ limit: 200 });
     const month = localDate(now()).slice(0, 7);
     const recent = [];
-    for (const budget of budgets.slice(0, recentLimit)) {
+    let oaCount = 0;
+    for (let index = 0; index < budgets.length; index += 1) {
+      const budget = budgets[index];
       try {
         const view = await budgetView(budget.id);
-        recent.push({
-          id: budget.id, name: budget.name, location: budget.location, updatedAt: budget.updatedAt,
-          createdBy: budget.createdBy, createdByName: budget.createdByName, regionClass: budget.info.regionClass,
-          quotaCount: budget.quotaCount, materialCount: budget.materialCount,
-          table2TaxedAmount: view.totals.table2TaxedAmount, table4TaxedAmount: view.totals.table4TaxedAmount,
-          supervisionTaxedAmount: view.totals.supervisionTaxedAmount, safetyTaxedAmount: view.totals.safetyTaxedAmount, taxedTotal: view.totals.taxedTotal,
-          oaAmount: view.totals.oaAmount, needsOa: view.totals.needsOa
-        });
+        if (view.totals.needsOa) oaCount += 1;
+        if (index < recentLimit) {
+          recent.push({
+            id: budget.id, name: budget.name, location: budget.location, updatedAt: budget.updatedAt,
+            createdBy: budget.createdBy, createdByName: budget.createdByName, regionClass: budget.info.regionClass,
+            quotaCount: budget.quotaCount, materialCount: budget.materialCount,
+            table2TaxedAmount: view.totals.table2TaxedAmount, table4TaxedAmount: view.totals.table4TaxedAmount,
+            supervisionTaxedAmount: view.totals.supervisionTaxedAmount, safetyTaxedAmount: view.totals.safetyTaxedAmount, taxedTotal: view.totals.taxedTotal,
+            oaAmount: view.totals.oaAmount, needsOa: view.totals.needsOa
+          });
+        }
       } catch {
         // 模板已删的旧预算不影响概览
       }
@@ -193,7 +198,7 @@ export function createQuotaService({ repo, now = () => new Date() }) {
       budgetCount: budgets.length,
       monthCount: budgets.filter((budget) => String(budget.info.preparedDate || "").startsWith(month)).length,
       feishuCount: budgets.filter((budget) => budget.createdBy !== "desktop").length,
-      oaCount: recent.filter((budget) => budget.needsOa).length,
+      oaCount,
       oaThreshold: OA_THRESHOLD,
       recent
     };

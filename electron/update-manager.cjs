@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const fsp = fs.promises;
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { spawn, execFile } = require("node:child_process");
+const { spawn, execFile, execFileSync } = require("node:child_process");
 const { promisify } = require("node:util");
 const execFileAsync = promisify(execFile);
 
@@ -212,8 +212,8 @@ function pidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return error?.code === "EPERM";
   }
 }
 
@@ -399,14 +399,33 @@ async function applyAndSuperviseRestart({ stageRoot, targetRoot, parentPid, mark
   if (fs.existsSync(markerPath)) {
     await fsp.rm(markerPath, { force: true });
     await fsp.rm(stageRoot, { recursive: true, force: true }).catch(() => {});
-    await writeUpdateSettings(userDataPath, { lastResult: { at: new Date().toISOString(), ok: true, version, message: `已自动更新到 v${version}` } });
+    await writeUpdateSettings(userDataPath, { skipVersion: undefined, lastResult: { at: new Date().toISOString(), ok: true, version, message: `已自动更新到 v${version}` } });
     return { ok: true, version };
   }
   if (!exited) {
-    child.kill();
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    try {
+      child.kill();
+    } catch {
+      // 进程可能已退出
+    }
+    if (process.platform === "win32" && Number.isInteger(child.pid) && child.pid > 0) {
+      try {
+        execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      } catch {
+        // 忽略已退出错误
+      }
+    }
+    if (Number.isInteger(child.pid) && child.pid > 0) {
+      await waitForPidExit(child.pid, 5_000).catch(() => {});
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
   }
-  await rollbackStagedUpdate({ stageRoot, targetRoot });
+  try {
+    await rollbackStagedUpdate({ stageRoot, targetRoot });
+  } catch (rollbackError) {
+    return giveUp(`v${version} 启动失败，回滚部分文件遇错（${rollbackError?.message || rollbackError}），已跳过该版本。`);
+  }
   return giveUp(`v${version} 启动失败，已自动恢复旧版本。`);
 }
 

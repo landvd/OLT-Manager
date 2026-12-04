@@ -783,6 +783,25 @@ export function createOltDataGateway({
     };
   }
 
+  async function findUserByCoordinateImpl({ oltId, coordinate } = {}) {
+    const [olt] = await resolveOlts([requiredText(oltId, "OLT ID")]);
+    const onu = normalizeCoordinate(coordinate);
+    const [users, ponPorts] = await Promise.all([
+      getUsers({ oltIp: olt.host, q: "" }),
+      getPonPorts()
+    ]);
+    const match = users.find((user) => {
+      const parsed = parseCoordinate(user.onuIndex);
+      return parsed.chassis === onu.chassis &&
+        parsed.board === onu.board &&
+        parsed.pon === onu.pon &&
+        parsed.onuId === onu.onuId;
+    });
+    if (!match) return null;
+    const candidate = userCandidate(match, String(olt.id), ponAddressFor(ponPorts, olt, onu));
+    return { ...candidate, oltName: String(olt.name || olt.id) };
+  }
+
   async function readPonStatusesImpl({ oltId, coordinate } = {}) {
     const [olt] = await resolveOlts([requiredText(oltId, "OLT ID")]);
     const pon = normalizePonCoordinate(coordinate);
@@ -1019,6 +1038,7 @@ export function createOltDataGateway({
   }
 
   async function villageRegionMenuImpl({ value, oltIds } = {}) {
+    let resolvedVillage = "";
     {
       // 按归属字段：小组 / 小区直接返回；村则列出该村下的小组和小区作为菜单。
       const fieldOlts = await resolveOlts(oltIds);
@@ -1026,6 +1046,7 @@ export function createOltDataGateway({
       const target = resolveFieldTarget(value, context);
       if (target && target.kind !== "village") return { village: target.village, region: targetRegion(target), regions: [] };
       if (target) {
+        resolvedVillage = normalizeAddressText(target.village);
         const entries = new Map();
         const add = (name, kind, user, portKey) => {
           if (!entries.has(name)) entries.set(name, { village: target.village, name, kind, users: 0, pons: new Set() });
@@ -1054,7 +1075,7 @@ export function createOltDataGateway({
         if (regions.length) return { village: target.village, region: null, discovered: false, regions };
       }
     }
-    const searchValue = normalizeAddressText(requiredText(value, "village search value"));
+    const searchValue = resolvedVillage || normalizeAddressText(requiredText(value, "village search value"));
     const allRegions = await getVillageRegions();
     const region = resolveVillageRegion(searchValue, allRegions);
     if (region) return { village: region.village, region: { id: region.id, village: region.village, name: region.name }, regions: [] };
@@ -1064,16 +1085,10 @@ export function createOltDataGateway({
       for (const user of await getUsers({ oltIp: olt.host, q: "" }) ?? []) users.push({ ...user, oltIp: olt.host });
     }
     const transfers = transferRegions(allRegions);
-    let regions = allRegions.filter((item) => item.village === searchValue && item.status !== "rejected");
-    let discovered = false;
-    if (!regions.some((item) => item.village === searchValue) && typeof saveVillageRegionCandidates === "function") {
-      // 首次遇到大村时自动发现小组候选并保存，等待管理员在桌面端审核。
-      const { candidates } = discoverVillageSubgroups(users, searchValue, { transfers });
-      if (candidates.length) {
-        regions = (await saveVillageRegionCandidates(searchValue, candidates)).filter((item) => item.status !== "rejected");
-        discovered = true;
-      }
-    }
+    // 飞书查询不再自动向旧版小组字典写入待审核候选，避免把小区/商圈/简写词污染进字典；
+    // 仅使用已维护的小组字典条目（管理员仍可在桌面端手动点“自动识别小组”）。
+    const regions = allRegions.filter((item) => item.village === searchValue && item.status !== "rejected");
+    const discovered = false;
     const ponPorts = await getPonPorts() ?? [];
     const vendorByIp = new Map(scopedOlts.map((olt) => [String(olt.host), String(olt.vendor || "")]));
     const covered = countRegionCoverage(users, regions)
@@ -1231,6 +1246,7 @@ export function createOltDataGateway({
         capabilities: [
           "listOlts",
           "queryUsers",
+          "findUserByCoordinate",
           "readOnuStatus",
           "readOnuDetail",
           "readOnuHistory",
@@ -1259,6 +1275,10 @@ export function createOltDataGateway({
 
     async queryUsersByDeviceNumber({ value, oltIds, limit = 10 } = {}) {
       return queryUsersByDeviceNumberImpl({ value, oltIds, limit });
+    },
+
+    async findUserByCoordinate({ oltId, coordinate } = {}) {
+      return findUserByCoordinateImpl({ oltId, coordinate });
     },
 
     async readOnuStatus({ oltId, coordinate } = {}) {
