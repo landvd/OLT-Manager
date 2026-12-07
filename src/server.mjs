@@ -91,6 +91,7 @@ import { createRemoteAccessRuntime } from "./remote-access-runtime.mjs";
 import { createRemoteHistorySession } from "./remote-history-session.mjs";
 import { handleResourceSyncRoutes } from "./resource-sync-routes.mjs";
 import { handleBackupRoutes } from "./backup-routes.mjs";
+import { handleCloudSyncRoutes } from "./cloud-sync-routes.mjs";
 import { handleSnmpAdminRoutes } from "./snmp-admin-routes.mjs";
 import { handleResourceManagementRoutes } from "./resource-management-routes.mjs";
 import { handleMergedOnuRoutes } from "./merged-onu-routes.mjs";
@@ -866,8 +867,38 @@ async function handleApi(req, res, url) {
     return json(res, result.status, result.ok ? { ok: true } : { ok: false, error: result.error });
   }
   if (req.method === "GET" && url.pathname === "/api/onus") {
+    const requestedOltId = url.searchParams.get("oltId");
+    const query = Object.fromEntries(url.searchParams);
+    if (requestedOltId === "__ALL__") {
+      const hasFilter = [query.search, query.chassis, query.board, query.slot, query.pon]
+        .some((value) => String(value || "").trim() !== "");
+      if (!hasFilter) return json(res, 200, []);
+      const activeOlts = olts.filter((item) => item.enabled !== false);
+      const results = await Promise.allSettled(activeOlts.map(async (targetOlt) => {
+        const list = await listOnus(targetOlt, query, {
+          includeResourceUsers: true,
+          includeLastOnlineTime: true,
+          includeOfflineDetails: true
+        });
+        try {
+          await recordOnuStatusHistory({ oltId: targetOlt.id, oltIp: targetOlt.host, rows: list });
+        } catch {
+          // 历史写入为尽力而为，不阻断只读查询。
+        }
+        return list.map((row) => ({
+          ...row,
+          oltId: row.oltId || targetOlt.id,
+          oltName: row.oltName || targetOlt.name,
+          oltHost: row.oltHost || targetOlt.host
+        }));
+      }));
+      const merged = results
+        .filter((item) => item.status === "fulfilled")
+        .flatMap((item) => item.value);
+      return json(res, 200, merged);
+    }
     if (!olt) return json(res, 404, { error: "OLT 不存在。" });
-    const rows = await listOnus(olt, Object.fromEntries(url.searchParams), {
+    const rows = await listOnus(olt, query, {
       includeResourceUsers: true,
       includeLastOnlineTime: true,
       includeOfflineDetails: true
@@ -1136,6 +1167,24 @@ async function handleApi(req, res, url) {
       remoteSessionState.clearOssNgbSession();
       return remoteHistorySession.close();
     }
+  })) {
+    return;
+  }
+  if (await handleCloudSyncRoutes(req, res, url, {
+    dataDir,
+    appVersion,
+    exportDatabaseBackup,
+    validateDatabaseBackup,
+    restoreDatabaseBackup,
+    getConversationLogs,
+    getConversationLogsForExport,
+    clearRemoteSessions: () => {
+      remoteSessionState.clearNmseSession();
+      remoteSessionState.clearOssNgbSession();
+      return remoteHistorySession.close();
+    },
+    readBody,
+    json
   })) {
     return;
   }

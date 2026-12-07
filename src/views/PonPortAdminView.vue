@@ -6,7 +6,13 @@
       </div>
       <div class="toolbar">
         <el-button @click="addPonPort">新增一行</el-button>
-        <el-button type="success" :disabled="!state.resource.loggedIn" :loading="state.resource.vlanSyncing" @click="syncResourceVlans">更新外层 VLAN</el-button>
+        <el-button
+          type="success"
+          :disabled="!state.resource.loggedIn"
+          :loading="state.resource.vlanSyncing"
+          :title="isAllOltSelected ? '请先在顶部选择具体 OLT 再更新外层 VLAN' : ''"
+          @click="syncResourceVlans"
+        >更新外层 VLAN</el-button>
         <el-button @click="triggerExcelImport">导入 Excel</el-button>
         <el-button @click="exportPonPortsExcel">导出 Excel</el-button>
         <el-button type="primary" :loading="state.loading.admin" @click="savePonPorts">保存台账</el-button>
@@ -102,7 +108,7 @@ export default {
   name: "PonPortAdminView",
   setup() {
     const ctx = useAppContext();
-    const { currentPonPorts, fetchPonPorts, fieldRepairApi, ponAdminApi, ponPortFilterState, resourceManagementApi, selectedOlt, state } = ctx;
+    const { currentPonPorts, fetchPonPorts, fieldRepairApi, isAllOltSelected, ponAdminApi, ponPortFilterState, resourceManagementApi, selectedOlt, state } = ctx;
 
     // 每一行（口 + 一级地址）的归属（ADR-087）：手动指定的行显示指定值，其余显示该口由合并台账自动汇总的名称。
     const addressKey = (port) => String(port?.address || "").replace(/\s+/g, "");
@@ -275,10 +281,17 @@ export default {
     const ponStats = computed(() => {
       const duplicateCount = countDuplicateAddresses(currentPonPorts.value);
       const emptyCount = currentPonPorts.value.filter((port) => !port.address).length;
+      if (isAllOltSelected.value) {
+        return `显示 ${filteredPonPorts.value.length} 条 / 所有 OLT 共 ${state.ponPorts.length} 条 · 重复地址 ${duplicateCount} 个 · 空地址 ${emptyCount} 条`;
+      }
       return `显示 ${filteredPonPorts.value.length} 条 / 当前 OLT 共 ${currentPonPorts.value.length} 条 · 全部 ${state.ponPorts.length} 条 · 重复地址 ${duplicateCount} 个 · 空地址 ${emptyCount} 条`;
     });
 
     async function syncResourceVlans() {
+      if (isAllOltSelected.value || !selectedOlt.value.id) {
+        ElMessage.info("当前为所有 OLT，请先在顶部选择具体 OLT 再更新外层 VLAN");
+        return;
+      }
       state.resource.vlanSyncing = true;
       try {
         const data = await resourceManagementApi.syncVlans(selectedOlt.value.id);

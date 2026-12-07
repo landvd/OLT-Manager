@@ -157,6 +157,17 @@ COMMIT;`);
   return { count: inserts.length };
 }
 
+function parseSampledTimestamp(value) {
+  const text = String(value || "").trim();
+  if (!text) return 0;
+  // SQLite CURRENT_TIMESTAMP 为 "YYYY-MM-DD HH:MM:SS"（UTC），转为 ISO 格式再解析，避免本地时区偏移。
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)
+    ? `${text.replace(" ", "T")}Z`
+    : text;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export async function getOnuStatusHistory({ oltId, chassis, board, pon, onuId, days, limit = 48 } = {}) {
   const safeDays = days === undefined ? null : Math.max(1, Math.min(30, Number(days) || 7));
   const dateFilter = safeDays === null ? "" : `\n  AND sampled_at >= datetime('now', '-${safeDays} days')`;
@@ -165,7 +176,7 @@ export async function getOnuStatusHistory({ oltId, chassis, board, pon, onuId, d
 FROM onu_status_history
 WHERE olt_id = ${sqlQuote(oltId)} AND chassis = ${sqlQuote(chassis)} AND board = ${sqlQuote(board)} AND pon = ${sqlQuote(pon)} AND onu_id = ${sqlQuote(onuId)}${dateFilter}
 ORDER BY sampled_at DESC LIMIT ${safeLimit};`);
-  return rows.map((row) => ({
+  const historyRows = rows.map((row) => ({
     serial: row.serial || "",
     phase: row.phase || "",
     rxPower: row.rx_power || "",
@@ -176,6 +187,49 @@ ORDER BY sampled_at DESC LIMIT ${safeLimit};`);
     lastOfflineCauseCode: row.last_offline_cause_code == null ? null : Number(row.last_offline_cause_code),
     sampledAt: row.sampled_at || ""
   }));
+
+  // 合并每晚自动采集的光功率基线（onu_optical_nightly_samples），避免未人工查过的 ONU 总是提示“采样不足 2 次”。
+  let nightlyRows = [];
+  try {
+    const nightlyDateFilter = safeDays === null
+      ? ""
+      : `\n  AND datetime(sampled_at) >= datetime('now', '-${safeDays} days')`;
+    const rawNightly = await query(`SELECT phase, rx_dbm, sampled_at, sample_date
+FROM onu_optical_nightly_samples
+WHERE olt_id = ${sqlQuote(oltId)} AND chassis = ${sqlQuote(chassis)} AND board = ${sqlQuote(board)} AND pon = ${sqlQuote(pon)} AND onu_id = ${sqlQuote(onuId)}${nightlyDateFilter}
+ORDER BY sample_date DESC, sampled_at DESC LIMIT ${safeLimit};`);
+    nightlyRows = rawNightly.map((row) => {
+      const rx = row.rx_dbm === null || row.rx_dbm === undefined || row.rx_dbm === ""
+        ? null
+        : Number(row.rx_dbm);
+      return {
+        serial: "",
+        phase: row.phase || "unknown",
+        rxPower: Number.isFinite(rx) ? `${rx.toFixed(2)} dBm` : "",
+        distance: "",
+        lastOnlineTime: "",
+        lastOfflineTime: "",
+        lastOfflineCause: "",
+        lastOfflineCauseCode: null,
+        sampledAt: row.sampled_at || (row.sample_date ? `${row.sample_date}T00:00:00Z` : "")
+      };
+    });
+  } catch {
+    nightlyRows = [];
+  }
+
+  if (!nightlyRows.length) return historyRows;
+
+  // 若两张表在 5 分钟内有重复采样点，保留信息更完整的 onu_status_history 记录。
+  const historyTimestamps = historyRows.map((row) => parseSampledTimestamp(row.sampledAt)).filter((ts) => ts > 0);
+  const merged = [...historyRows];
+  for (const item of nightlyRows) {
+    const ts = parseSampledTimestamp(item.sampledAt);
+    const duplicated = ts > 0 && historyTimestamps.some((existing) => Math.abs(existing - ts) <= 5 * 60 * 1000);
+    if (!duplicated) merged.push(item);
+  }
+  merged.sort((a, b) => parseSampledTimestamp(b.sampledAt) - parseSampledTimestamp(a.sampledAt));
+  return merged.slice(0, safeLimit);
 }
 
 export async function getResourceUserDatasetRevision() {

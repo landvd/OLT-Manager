@@ -272,7 +272,9 @@ function localBareVillageValue(text) {
 }
 
 function localPonIpQuery(text) {
-  const match = String(text ?? "").match(/\b((?:\d{1,3}\.){3}\d{1,3})(?:\s*\/\s*|\s+)(\d+)\s*\/\s*(\d+)(?![\d./])/u);
+  // 支持常规直查（如 "192.0.2.98 7/5"、"192.0.2.98,PON口7/5"）及直接粘贴公司 PON 口光纤中断告警
+  // （如 "PON口光纤中断告警 | 示例镇 | 2026-12-07 11:55:31 | 192.0.2.98 | 7/5 | 影响27户"）。
+  const match = String(text ?? "").match(/\b((?:\d{1,3}\.){3}\d{1,3})(?:\s*[/|,，]\s*|\s+)(?:(?:gpon|epon|pon)\s*口?\s*)?(\d+)\s*\/\s*(\d+)(?![\d./:])/iu);
   if (!match) return null;
   const parts = match[1].split(".");
   if (parts.some((part) => Number(part) > 255)) return { invalid: true, oltIp: match[1], board: match[2], pon: match[3] };
@@ -1061,6 +1063,17 @@ export function createFeishuQueryApplication({
       }
       if (!compared.length && ["state-incomplete", "no-configured-data"].includes(sample?.ponStatus?.status)) {
         const missingRows = sample.ponStatus.status === "no-configured-data";
+        // 空口（口上未挂任何配置用户，且台账统计也为 0 户）：正常空口，不计入未完成误报。
+        if (missingRows && Number(sample.ponStatus.configuredCount || 0) === 0 && Number(candidate?.ponUserCount || 0) === 0) {
+          return {
+            status: "empty-pon",
+            sample: null,
+            history: { rows: [] },
+            comparison: null,
+            ponStatus: clone(sample.ponStatus),
+            message: ""
+          };
+        }
         return {
           status: "state-incomplete",
           sample: null,
@@ -1325,6 +1338,10 @@ export function createFeishuQueryApplication({
               };
             }
             if (repair.status === "no-configured-data") {
+              // 空口（0 户配置且台账 0 户）直接忽略，不计入未完成误报。
+              if (Number(candidate?.ponUserCount || 0) === 0 && Number(repair.counts?.total || 0) === 0) {
+                return null;
+              }
               return {
                 candidate: clone(candidate),
                 sampling: { status: "state-incomplete", sample: null, comparison: null, message: "设备未返回可核验的 ONU 状态数据，无法完成逐户对比。" },
@@ -1332,11 +1349,13 @@ export function createFeishuQueryApplication({
                 repair: compact
               };
             }
-            // 主干/分支光路恶化，或多户（≥2户）非掉电未恢复才计为整口异常并纳入复测；
-            // 单户皮线变差（drop）或仅 1 户零星非掉电离线归为用户侧提示，不把整口判为熔接异常。
+            // 主干/分支光路恶化，或未恢复达到一定规模（≥5 户，或 ≥3 户且占断纤前在线户数 ≥15%）才计为整口异常并纳入复测；
+            // 单户皮线变差（drop）或大口零星个别非掉电离线归为用户侧提示，不把整口判为异常、不阻挡封盒。
             const hasOpticalIssue = repair.pattern === "trunk" || repair.pattern === "branch";
-            const hasMultiNotRecovered = Number(repair.counts?.notRecovered) >= 2;
-            const hasUserSideIssue = repair.pattern === "drop" || Number(repair.counts?.notRecovered) === 1;
+            const notRecoveredCount = Number(repair.counts?.notRecovered || 0);
+            const onlineBeforeCount = Number(repair.counts?.recovered || 0) + notRecoveredCount + Number(repair.counts?.powerOff || 0);
+            const hasMultiNotRecovered = notRecoveredCount >= 5 || (notRecoveredCount >= 3 && onlineBeforeCount > 0 && (notRecoveredCount / onlineBeforeCount) >= 0.15);
+            const hasUserSideIssue = repair.pattern === "drop" || (notRecoveredCount > 0 && !hasMultiNotRecovered);
             if (hasOpticalIssue || hasMultiNotRecovered) {
               return {
                 candidate: clone(candidate),
@@ -1354,6 +1373,7 @@ export function createFeishuQueryApplication({
           }
           try {
             const sampling = await readVillagePonComparison(pending, candidate);
+            if (sampling.status === "empty-pon") return null;
             if (sampling.status === "all-offline") {
               return {
                 candidate: clone(candidate),
@@ -2935,6 +2955,37 @@ export function createFeishuQueryApplication({
       }
 
       if (pending.type === "village-pon-summary" &&
+          event.binding.action === "village-summary-pon-detail") {
+        if (!pending.completed) return reject(state, event, "invalid-callback", "村级 PON 汇总尚未就绪或已失效");
+        const page = Number.isInteger(event.binding.page) && event.binding.page >= 1 ? event.binding.page : 1;
+        const start = (page - 1) * CANDIDATE_PAGE_SIZE;
+        const pageFindings = (pending.findings || []).slice(start, start + CANDIDATE_PAGE_SIZE);
+        const rawIdx = String(event.formValue?.findingIndex ?? "0").trim();
+        const findingIdx = /^\d+$/.test(rawIdx) ? Number(rawIdx) : 0;
+        const finding = pageFindings[findingIdx];
+        if (!finding?.candidate?.oltId || !finding?.candidate?.pon) {
+          return reject(state, event, "invalid-callback", "请选择要查看的 PON 口");
+        }
+        if (typeof gateway.readPonStatuses !== "function") {
+          return reject(state, event, "retry-later", "当前无法读取整口 ONU 状态");
+        }
+        let detail;
+        try {
+          detail = await gateway.readPonStatuses({ oltId: finding.candidate.oltId, coordinate: clone(finding.candidate.pon) });
+        } catch {
+          return reject(state, event, "retry-later", "实时读取该 PON 口光功率失败，请稍后重试");
+        }
+        await appendAudit(state, event, "allowed", { queryType: "village_summary_pon_detail" });
+        const reply = detailReply("pon", clone(finding.candidate), detail, {
+          chatId: event.chatId,
+          interpretationSource: pending.interpretationSource
+        });
+        // 新发整口状态大盘卡片，保留原抢修验收卡片便于返回继续复测。
+        await send(event.chatId, reply);
+        return reply;
+      }
+
+      if (pending.type === "village-pon-summary" &&
           (event.binding.action === "village-summary-overview" || event.binding.action === "village-summary-people")) {
         if (!pending.completed) return reject(state, event, "invalid-callback", "村级 PON 汇总尚未就绪或已失效");
         // 在同一张卡片里切换“概览 / 名单”，不再刷出新消息。
@@ -3114,40 +3165,18 @@ export function createFeishuQueryApplication({
           return reply;
         }
         try {
-          let history;
-          if (typeof gateway.readOnuHistoricalOptical === "function") {
-            const end = new Date();
-            const start = new Date(end.getTime() - (6 * 24 * 60 * 60 * 1000));
-            try {
-              history = await gateway.readOnuHistoricalOptical({
-                oltId: pending.candidate.oltId,
-                coordinate: clone(pending.candidate.onu),
-                startDate: start.toISOString().slice(0, 10),
-                endDate: end.toISOString().slice(0, 10),
-                limit: 48
-              });
-            } catch (remoteError) {
-              if (typeof gateway.readOnuHistory !== "function") throw remoteError;
-              history = await gateway.readOnuHistory({
-                oltId: pending.candidate.oltId,
-                coordinate: clone(pending.candidate.onu),
-                days: 7,
-                limit: 48
-              });
-            }
-          } else {
-            if (typeof gateway.readOnuHistory !== "function") throw new Error("ONU history unavailable");
-            history = await gateway.readOnuHistory({
-              oltId: pending.candidate.oltId,
-              coordinate: clone(pending.candidate.onu),
-              days: 7,
-              limit: 48
-            });
-          }
+          if (typeof gateway.readOnuHistory !== "function") throw new Error("ONU history unavailable");
+          // 飞书端历史光功率直接读取本地夜间采集与历史记录，不再请求网管二期远程接口，显著提速。
+          const history = await gateway.readOnuHistory({
+            oltId: pending.candidate.oltId,
+            coordinate: clone(pending.candidate.onu),
+            days: 30,
+            limit: 48
+          });
           pending.used = true;
           pending.processing = false;
           await appendAudit(state, event, "allowed", {
-            queryType: history.source === "oss-ngb" ? "read_onu_historical_optical" : "read_onu_history",
+            queryType: "read_onu_history",
             candidateId: pending.candidate?.candidateId
           });
           const reply = {

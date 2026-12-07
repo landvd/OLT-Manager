@@ -195,21 +195,8 @@ function statusText({ phase, rxPower }) {
   return "在线";
 }
 
-function formatSourceFootnote(source) {
-  if (!source) return null;
-  if (source.type === "rule") {
-    return "<font color='grey'>⚡ 本地规则引擎直出 (0 Token 消耗)</font>";
-  }
-  if (source.type === "llm") {
-    const modelText = source.model ? ` (${source.model})` : "";
-    return `<font color='grey'>🤖 AI 大模型驱动解析${modelText}</font>`;
-  }
-  if (source.type === "pi-agent") {
-    return "<font color='grey'>🧠 Gd Agent 专家智能分析</font>";
-  }
-  if (source.type === "learned-rule") {
-    return "<font color='grey'>⚡ 已学会的说法直出 (0 Token 消耗)</font>";
-  }
+// 解析来源脚注（AI 大模型 / 本地规则）不在手机飞书卡片上展示，避免出现莫名其妙的底部提示。
+function formatSourceFootnote() {
   return null;
 }
 
@@ -250,6 +237,7 @@ function renderRemoteHistoryRow(row) {
 }
 
 function renderLocalHistoryRow(row) {
+  const hasDistance = row.distance && String(row.distance).toLowerCase() !== "unknown";
   return {
     tag: "div",
     text: {
@@ -259,8 +247,8 @@ function renderLocalHistoryRow(row) {
         [
           `<font color='grey'>状态</font> **${escapeCardText(phaseLabel(row.phase))}**`,
           historyMetric("RX", row.rxPower),
-          historyMetric("距离", row.distance)
-        ].join("  ·  ")
+          hasDistance ? historyMetric("距离", row.distance) : null
+        ].filter(Boolean).join("  ·  ")
       ].join("\n")
     }
   };
@@ -363,25 +351,37 @@ function renderCandidateCard(reply) {
         ? `PON ${coordinate || "未知"}`
         : candidate.address || "未备注地址"
       : candidate.name || "未登记姓名";
-      const secondary = isPon
-        ? [
-          pagedVillage && candidate.address ? `一级地址：${candidate.address}` : null,
-          candidate.oltName || "已启用 OLT",
-          coordinate ? `PON ${coordinate}` : null
-        ].filter(Boolean).join(" · ")
-      : [
-          candidate.phone ? `电话：${candidate.phone}` : null,
-          candidate.address ? `地址：${candidate.address}` : null,
-          `${candidate.oltName || "已启用 OLT"}${coordinate ? ` · ONU ${coordinate}` : ""}`,
-          candidate.snapshotAt ? `快照：${candidate.snapshotAt}` : null
-        ].filter(Boolean).join("\n");
-    elements.push({
-      tag: "div",
-      text: {
-        tag: "lark_md",
-        content: `**${escapeCardText(title)}**\n${escapeCardText(secondary)}`
-      }
-    });
+    if (isPon) {
+      const secondary = [
+        pagedVillage && candidate.address ? `一级地址：${candidate.address}` : null,
+        candidate.oltName || "已启用 OLT",
+        coordinate ? `PON ${coordinate}` : null
+      ].filter(Boolean).join(" · ");
+      elements.push({
+        tag: "div",
+        text: {
+          tag: "lark_md",
+          content: `**${escapeCardText(title)}**\n${escapeCardText(secondary)}`
+        }
+      });
+    } else {
+      const headParts = [
+        `**${escapeCardText(title)}**`,
+        candidate.place ? `<font color='grey'>${escapeCardText(candidate.place)}</font>` : null,
+        candidate.phone ? `[${escapeCardText(candidate.phone)}](tel:${encodeURIComponent(candidate.phone)})` : null
+      ].filter(Boolean);
+      const subParts = [
+        candidate.address ? escapeCardText(candidate.address) : null,
+        `<font color='grey'>${escapeCardText(`${candidate.oltName || "已启用 OLT"}${coordinate ? ` · ONU ${coordinate}` : ""}`)}</font>`
+      ].filter(Boolean);
+      elements.push({
+        tag: "div",
+        text: {
+          tag: "lark_md",
+          content: `${headParts.join(" · ")}\n${subParts.join(" · ")}`
+        }
+      });
+    }
     if (pagedVillage) {
       const sampling = candidate.sampling;
       let samplingText = "正在读取该 PON 的随机在线样本及历史 ONU RX……";
@@ -464,6 +464,15 @@ function renderCandidateCard(reply) {
         } : null
       ].filter(Boolean)
     });
+  }
+  if (!isPon) {
+    const firstSnapshot = candidates.find((item) => item.snapshotAt)?.snapshotAt;
+    if (firstSnapshot) {
+      elements.push({
+        tag: "div",
+        text: { tag: "lark_md", content: `<font color='grey'>资料快照：${escapeCardText(formatReadTime(firstSnapshot))}</font>` }
+      });
+    }
   }
   const footnote = formatSourceFootnote(reply.interpretationSource);
   if (footnote) {
@@ -558,16 +567,13 @@ function renderVillageSampleComparison(reply) {
 }
 
 function renderVillageSummaryLoading(reply) {
-  return {
-    msgType: "interactive",
-    content: {
-      config: { wide_screen_mode: true },
-      header: { template: "blue", title: { tag: "plain_text", content: `${reply.village || "村级查询"} · ${reply.retest ? "复测" : "抢修验收"}` } },
-      elements: [
-        { tag: "div", text: { tag: "lark_md", content: `正在${reply.retest ? "复测" : "检查"} **${Number(reply.total) || 0}** 个 PON 口，完成后自动发送结果。\n<font color='grey'>每口约需数秒，请稍候。</font>` } }
-      ]
-    }
-  };
+  return card2({
+    template: "blue",
+    title: `${reply.village || "村级查询"} · ${reply.retest ? "复测" : "抢修验收"}`,
+    elements: [
+      markdown(`正在${reply.retest ? "复测" : "检查"} **${Number(reply.total) || 0}** 个 PON 口，完成后自动发送结果。\n<font color='grey'>每口约需数秒，请稍候。</font>`)
+    ]
+  });
 }
 
 function formatDbm(value) {
@@ -742,6 +748,85 @@ function shortTime(value) {
 }
 
 // 村级抢修验收卡片：标题颜色即结论，一句话结论 + 四个关键数字；名单和逐口明细在同一张卡片里切换查看。
+function card2MetricGrid(pairs) {
+  const rows = [];
+  for (let i = 0; i < pairs.length; i += 2) {
+    const slice = pairs.slice(i, i + 2);
+    rows.push({
+      tag: "column_set",
+      flex_mode: "none",
+      horizontal_spacing: "8px",
+      columns: slice.map(([label, value]) => ({
+        tag: "column",
+        width: "weighted",
+        weight: 1,
+        elements: [markdown(`**${label}**\n${value}`)]
+      }))
+    });
+  }
+  return rows;
+}
+
+function card2Button(text, value, type = "default") {
+  return {
+    tag: "button",
+    type,
+    width: "fill",
+    text: { tag: "plain_text", content: text },
+    behaviors: [{ type: "callback", value }]
+  };
+}
+
+function buttonVisualUnits(text) {
+  let units = 0;
+  for (const ch of String(text || "")) {
+    units += /[\u0000-\u00ff]/.test(ch) ? 0.55 : 1;
+  }
+  return units;
+}
+
+function card2ButtonGrid(buttons) {
+  const rows = [];
+  for (let i = 0; i < buttons.length;) {
+    const slice = buttons.slice(i, i + 2);
+    // 手机飞书两列按钮最多稳妥显示 4 个汉字，超出时改为独占一行通栏，避免截成省略号。
+    const fitsPair = slice.length === 2 && slice.every((btn) => buttonVisualUnits(btn?.text?.content) <= 4.5);
+    if (fitsPair) {
+      rows.push({
+        tag: "column_set",
+        flex_mode: "none",
+        horizontal_spacing: "8px",
+        columns: slice.map((btn) => ({
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          elements: [btn]
+        }))
+      });
+      i += 2;
+    } else {
+      rows.push(slice[0]);
+      i += 1;
+    }
+  }
+  return rows;
+}
+
+function summaryButton2(reply, label, action, extra = {}, type = "default") {
+  return card2Button(label, {
+    token: reply.selection.token,
+    index: 0,
+    action,
+    expiresAt: reply.selection.expiresAt,
+    ...extra
+  }, type);
+}
+
+function card2ListBlock(title, lines, total) {
+  const more = Number(total) > lines.length ? `\n<font color='grey'>…另有 ${Number(total) - lines.length} 户</font>` : "";
+  return markdown(`**${escapeCardText(title)}（${Number(total) || lines.length}）**\n${lines.join("\n")}${more}`);
+}
+
 function renderVillageSummary(reply) {
   const view = reply.view || "overview";
   const verdict = reply.repairVerdict || (reply.normal === true ? "pass" : "warning");
@@ -753,40 +838,75 @@ function renderVillageSummary(reply) {
   const elements = [];
 
   if (view === "people") {
-    if (degraded.length) elements.push(listBlock("需要复核熔接（比断纤前差 2 dB 以上）", degraded.map(degradedLine), Number(totals?.degraded) || degraded.length));
-    if (notRecovered.length) elements.push(listBlock("断纤前在线、现在未恢复", notRecovered.map(notRecoveredLine), Number(totals?.notRecovered) || notRecovered.length));
-    if (!degraded.length && !notRecovered.length) elements.push({ tag: "div", text: { tag: "lark_md", content: "没有需要复核或未恢复的用户。" } });
+    if (degraded.length) elements.push(card2ListBlock("需要复核熔接（比断纤前差 2 dB 以上）", degraded.map(degradedLine), Number(totals?.degraded) || degraded.length));
+    if (notRecovered.length) elements.push(card2ListBlock("断纤前在线、现在未恢复", notRecovered.map(notRecoveredLine), Number(totals?.notRecovered) || notRecovered.length));
+    if (!degraded.length && !notRecovered.length) elements.push(markdown("没有需要复核或未恢复的用户。"));
   } else if (view === "pons") {
-    elements.push({ tag: "div", text: { tag: "lark_md", content: `<font color='grey'>需要关注的 PON 口 · 第 ${reply.page || 1}/${reply.pageCount || 1} 页</font>` } });
-    elements.push({ tag: "div", text: { tag: "lark_md", content: findings.length ? findings.map(findingLine).join("\n\n") : "所有 PON 口都正常。" } });
+    elements.push(markdown(`<font color='grey'>需要关注的 PON 口 · 第 ${reply.page || 1}/${reply.pageCount || 1} 页</font>`));
+    elements.push(markdown(findings.length ? findings.map(findingLine).join("\n\n") : "所有 PON 口都正常。"));
+    // 直接从“按 PON 口查看”跳到某个关注口的整口 ONU 状态大盘，免去退回重查。
+    if (reply.selection && findings.length) {
+      const ponOptions = findings.slice(0, 50).map((finding, idx) => {
+        const coord = coordinateText(finding.candidate?.pon) || "未知";
+        const addr = String(finding.candidate?.address || "").trim();
+        const label = `PON ${coord}${addr ? ` · ${addr}` : ""}`.slice(0, 60);
+        return { text: { tag: "plain_text", content: label }, value: String(idx) };
+      });
+      elements.push({ tag: "hr" });
+      elements.push({
+        tag: "form",
+        name: "summary_pon_detail_form",
+        elements: [
+          {
+            tag: "select_static",
+            name: "findingIndex",
+            width: "fill",
+            placeholder: { tag: "plain_text", content: "选择一个 PON 口查看整口状态大盘" },
+            initial_option: "0",
+            options: ponOptions
+          },
+          submitButton({
+            name: "open_pon",
+            text: "查看该口整口光功率大盘",
+            value: {
+              token: reply.selection.token,
+              index: 0,
+              action: "village-summary-pon-detail",
+              page: reply.page || 1,
+              expiresAt: reply.selection.expiresAt
+            }
+          })
+        ]
+      });
+    }
   } else {
-    if (conclusion) elements.push({ tag: "div", text: { tag: "lark_md", content: `**${escapeCardText(conclusion)}**` } });
-    elements.push(totals
-      ? summaryFields([
-        [`${Number(reply.total) || 0} 口`, "检查范围"],
-        [`${totals.recovered}/${totals.total}`, "已恢复（户）"],
-        [`${totals.degraded}`, "需复核熔接（户）"],
-        [`${totals.notRecovered}`, "未恢复（户）"]
-      ])
-      : summaryFields([
-        [`${Number(reply.total) || 0} 口`, "检查范围"],
-        [`${Number(reply.abnormalCount) || 0}`, "需复核（口）"],
-        [`${Number(reply.outageCount) || 0}`, "整口断纤风险（口）"],
-        [`${Number(reply.incompleteCount) || 0}`, "对比未完成（口）"]
+    if (conclusion) elements.push(markdown(`**${escapeCardText(conclusion)}**`));
+    elements.push(...card2MetricGrid(totals
+      ? [
+        ["检查范围", `**${Number(reply.total) || 0} 口**`],
+        ["已恢复（户）", `**${totals.recovered}/${totals.total}**`],
+        ["需复核熔接（户）", `**${totals.degraded}**`],
+        ["未恢复（户）", `**${totals.notRecovered}**`]
+      ]
+      : [
+        ["检查范围", `**${Number(reply.total) || 0} 口**`],
+        ["需复核（口）", `**${Number(reply.abnormalCount) || 0}**`],
+        ["整口断纤风险（口）", `**${Number(reply.outageCount) || 0}**`],
+        ["对比未完成（口）", `**${Number(reply.incompleteCount) || 0}**`]
       ]));
     if (degraded.length || notRecovered.length) {
       elements.push({ tag: "hr" });
-      if (degraded.length) elements.push(listBlock("需要复核熔接", degraded.slice(0, SUMMARY_LIST_PREVIEW).map(degradedLine), Number(totals?.degraded) || degraded.length));
-      if (notRecovered.length) elements.push(listBlock("未恢复", notRecovered.slice(0, SUMMARY_LIST_PREVIEW).map(notRecoveredLine), Number(totals?.notRecovered) || notRecovered.length));
+      if (degraded.length) elements.push(card2ListBlock("需要复核熔接", degraded.slice(0, SUMMARY_LIST_PREVIEW).map(degradedLine), Number(totals?.degraded) || degraded.length));
+      if (notRecovered.length) elements.push(card2ListBlock("未恢复", notRecovered.slice(0, SUMMARY_LIST_PREVIEW).map(notRecoveredLine), Number(totals?.notRecovered) || notRecovered.length));
     } else {
       const outages = findings.filter((finding) => finding.classification === "outage");
       const samples = Array.isArray(reply.degradedSamples) && reply.degradedSamples.length ? reply.degradedSamples : (reply.topWorstSamples || []);
       if (outages.length) {
         elements.push({ tag: "hr" });
-        elements.push({ tag: "div", text: { tag: "lark_md", content: outages.slice(0, SUMMARY_LIST_PREVIEW).map(findingLine).join("\n") } });
+        elements.push(markdown(outages.slice(0, SUMMARY_LIST_PREVIEW).map(findingLine).join("\n")));
       } else if (samples.length) {
         elements.push({ tag: "hr" });
-        elements.push(listBlock("抽测变差的用户", samples.slice(0, 3).map((sample) =>
+        elements.push(card2ListBlock("抽测变差的用户", samples.slice(0, 3).map((sample) =>
           `${escapeCardText(sample.sample?.candidate?.name || "在线用户")} · PON ${escapeCardText(coordinateText(sample.candidate?.pon) || coordinateText(sample.sample?.candidate?.onu))}\n　${formatDbm(sample.historical)} → <font color='red'>${formatDbm(sample.current)}</font>`), samples.length));
       }
     }
@@ -811,37 +931,34 @@ function renderVillageSummary(reply) {
   }
   if (Number(reply.userSideCount) > 0) notes.push(`${Number(reply.userSideCount)} 个口仅个别用户变差或离线（用户侧）`);
   if (reply.ponScope === "main" && Number(reply.sparseCount) > 0) notes.push(`另有 ${Number(reply.sparseCount)} 个零星相关口未检查`);
-  if (notes.length) elements.push({ tag: "div", text: { tag: "lark_md", content: `<font color='grey'>${notes.join(" · ")}</font>` } });
+  if (notes.length) elements.push(markdown(`<font color='grey'>${notes.join(" · ")}</font>`));
 
   if (reply.selection) {
-    const actions = [];
-    if (view !== "overview") actions.push(summaryButton(reply, "返回概览", "village-summary-overview"));
-    if (view !== "people" && (degraded.length || notRecovered.length)) actions.push(summaryButton(reply, "完整名单", "village-summary-people"));
-    if (view === "pons") {
-      if (reply.page > 1) actions.push(summaryButton(reply, "上一页", "village-pon-summary-page", { page: reply.page - 1 }));
-      if (reply.page < reply.pageCount) actions.push(summaryButton(reply, "下一页", "village-pon-summary-page", { page: reply.page + 1 }, "primary"));
-    } else if (findings.length || Number(reply.pageCount) > 1) {
-      actions.push(summaryButton(reply, "按 PON 口查看", "village-pon-summary-page", { page: 1 }));
+    // 主操作“复测”高亮独占一行，其余次操作两两成排，手机端不易误触。
+    if (Number(reply.retestCount) > 0) {
+      elements.push(summaryButton2(reply, `复测这 ${Number(reply.retestCount)} 个口`, "village-retest", {}, "primary"));
     }
-    if (reply.ponScope === "main" && Number(reply.sparseCount) > 0 && !reply.retest) actions.push(summaryButton(reply, "检查零星相关口", "village-sparse-check"));
-    // 重新熔接后只复测有问题的口，几秒出结果，不必再查整村。
-    if (Number(reply.retestCount) > 0) actions.push(summaryButton(reply, `复测这 ${Number(reply.retestCount)} 个口`, "village-retest", {}, "primary"));
-    // 从“抢修验收”选择卡片发起的，概览页加“再查一个村”，重新发一张选择卡片。
-    if (reply.picker === true && view === "overview") actions.push(summaryButton(reply, "再查一个村", "village-repair-again"));
-    // 口归属的村 / 小组 / 小区不对时，外勤在这里提交纠正（ADR-096）。
-    if (view === "overview" && reply.placeFix === true) actions.push(summaryButton(reply, "资料有误", "village-place-fix"));
-    if (actions.length) elements.push({ tag: "action", actions });
+    const secondary = [];
+    if (view !== "overview") secondary.push(summaryButton2(reply, "返回概览", "village-summary-overview"));
+    if (view !== "people" && (degraded.length || notRecovered.length)) secondary.push(summaryButton2(reply, "完整名单", "village-summary-people"));
+    if (view === "pons") {
+      if (reply.page > 1) secondary.push(summaryButton2(reply, "上一页", "village-pon-summary-page", { page: reply.page - 1 }));
+      if (reply.page < reply.pageCount) secondary.push(summaryButton2(reply, "下一页", "village-pon-summary-page", { page: reply.page + 1 }, "primary"));
+    } else if (findings.length || Number(reply.pageCount) > 1) {
+      secondary.push(summaryButton2(reply, "按 PON 口查看", "village-pon-summary-page", { page: 1 }));
+    }
+    if (reply.ponScope === "main" && Number(reply.sparseCount) > 0 && !reply.retest) secondary.push(summaryButton2(reply, "检查零星相关口", "village-sparse-check"));
+    if (reply.picker === true && view === "overview") secondary.push(summaryButton2(reply, "再查一个村", "village-repair-again"));
+    if (view === "overview" && reply.placeFix === true) secondary.push(summaryButton2(reply, "资料有误", "village-place-fix"));
+    if (secondary.length) elements.push(...card2ButtonGrid(secondary));
   }
   const footnote = formatSourceFootnote(reply.interpretationSource);
-  if (footnote) elements.push({ tag: "div", text: { tag: "lark_md", content: footnote } });
-  return {
-    msgType: "interactive",
-    content: {
-      config: { wide_screen_mode: true },
-      header: { template: SUMMARY_TEMPLATES[verdict] || "orange", title: { tag: "plain_text", content: `${reply.village || "村级查询"} · ${reply.retest ? "复测结果" : "抢修验收"}` } },
-      elements
-    }
-  };
+  if (footnote) elements.push(markdown(footnote));
+  return card2({
+    template: SUMMARY_TEMPLATES[verdict] || "orange",
+    title: `${reply.village || "村级查询"} · ${reply.retest ? "复测结果" : "抢修验收"}`,
+    elements
+  });
 }
 
 function formatOpticalPowerDisplay(opticalValue) {
@@ -894,124 +1011,91 @@ function renderDetail(reply) {
     const phoneMarkup = candidate.phone
       ? `[${escapeCardText(candidate.phone)}](tel:${encodeURIComponent(candidate.phone)})`
       : "未提供";
-    const elements = [
-      reply.degraded
-        ? { tag: "div", text: { tag: "lark_md", content: `<font color='orange'>${escapeCardText(reply.degradedReason || "实时详细字段暂不可用，以下为用户资料和可读取的实时状态。")}</font>` } }
-        : null,
-      { tag: "div", text: { tag: "lark_md", content: "**用户与位置**" } },
-      fieldGroup([
-        ["姓名", displayValue(candidate.name || detail.name || status.name)],
-        ["电话", phoneMarkup],
-        ["OLT", displayValue(candidate.oltName || "已启用 OLT")],
-        ["ONU 坐标", displayValue(coordinate)]
-      ]),
-      candidate.address ? longField("装机地址", candidate.address) : null,
-      candidate.place ? longField("所属村 / 小组 / 小区", candidate.place) : null,
-      candidate.primaryAddress ? longField("一级地址", candidate.primaryAddress) : null,
-      { tag: "hr" },
-      { tag: "div", text: { tag: "lark_md", content: "**ONU 技术状态**" } },
-      fieldGroup([
-        ...(candidate.deviceNumber ? [["ONU 设备号", displayValue(candidate.deviceNumber)]] : []),
-        ["SN", displayValue(detail.serialNumber || status.serial || candidate.serialNumber)],
-        ["LOID", displayValue(candidate.loid)],
-        ["MAC", displayValue(candidate.mac)],
-        ["状态", statusMarkup],
-        ["接收光功率", opticalMarkup],
-        ["距离", displayValue(detail.distance || status.distance)]
-      ]),
-      detail.lastOnlineTime || detail.lastOfflineTime
-        ? fieldGroup([
-            ["最近上线", formatReadTime(detail.lastOnlineTime)],
-            ["最近离线", formatReadTime(detail.lastOfflineTime)]
-          ])
-        : null,
-      offlineCauseMarkup ? longField("最后离线原因", offlineCauseMarkup, true) : null,
-      candidate.recentInstall
-        ? longField("资料时间", `一期网管工单：${formatReadTime(candidate.snapshotAt)}（新装或移机，台账还没同步到这户）`)
-        : candidate.snapshotAt ? longField("资料时间", `快照：${formatReadTime(candidate.snapshotAt)}`) : null,
-      reply.copyLoidQuery?.token && reply.copyLoidQuery?.expiresAt
-        ? {
-            tag: "action",
-            actions: [{
-              tag: "button",
-              type: "primary",
-              text: { tag: "plain_text", content: "复制 LOID" },
-              value: {
-                token: reply.copyLoidQuery.token,
-                index: 0,
-                action: "onu-copy-loid",
-                expiresAt: reply.copyLoidQuery.expiresAt
-              }
-            }]
-          }
-        : null,
-      reply.primaryAddressQuery?.token && reply.primaryAddressQuery?.expiresAt
-        ? {
-            tag: "action",
-            actions: [{
-              tag: "button",
-              type: "primary",
-              text: { tag: "plain_text", content: "一级地址光功率查询" },
-              value: {
-                token: reply.primaryAddressQuery.token,
-                index: 0,
-                action: "onu-primary-address-power",
-                expiresAt: reply.primaryAddressQuery.expiresAt
-              }
-            }]
-          }
-        : null,
-      reply.historyQuery?.token && reply.historyQuery?.expiresAt
-        ? {
-            tag: "action",
-            actions: [{
-              tag: "button",
-              type: "default",
-              text: { tag: "plain_text", content: "ONU 历史光功率" },
-              value: {
-                token: reply.historyQuery.token,
-                index: 0,
-                action: "onu-history",
-                expiresAt: reply.historyQuery.expiresAt
-              }
-            }]
-          }
-        : null,
-      reply.editQuery?.token && reply.editQuery?.expiresAt
-        ? {
-            tag: "action",
-            actions: [{
-              tag: "button",
-              type: "default",
-              text: { tag: "plain_text", content: "资料有误" },
-              value: {
-                token: reply.editQuery.token,
-                index: 0,
-                action: "onu-edit-open",
-                expiresAt: reply.editQuery.expiresAt
-              }
-            }]
-          }
-        : null
-    ].filter(Boolean);
-    const footnote = formatSourceFootnote(reply.interpretationSource);
-    if (footnote) {
-      elements.push({
-        tag: "div",
-        text: { tag: "lark_md", content: footnote }
-      });
+    // 顶部置顶核心状态与光功率（手机一屏直接看结论），次要技术字段放下半区，操作按钮改 2×2 网格。
+    const elements = [];
+    if (reply.degraded) {
+      elements.push(markdown(`<font color='orange'>${escapeCardText(reply.degradedReason || "实时详细字段暂不可用，以下为用户资料和可读取的实时状态。")}</font>`));
     }
-    return {
-      msgType: "interactive",
-      content: {
-        config: { wide_screen_mode: true },
-        header: {
-          template: online ? "green" : "red",
-          title: { tag: "plain_text", content: "ONU 设备详情" }
-        },
-        elements
-      }
-    };
+    elements.push(...card2MetricGrid([
+      ["状态", statusMarkup],
+      ["接收光功率", opticalMarkup]
+    ]));
+    if (offlineCauseMarkup) {
+      elements.push(markdown(`**最后离线原因**：${offlineCauseMarkup}`));
+    }
+    elements.push({ tag: "hr" });
+    elements.push(...card2MetricGrid([
+      ["姓名", displayValue(candidate.name || detail.name || status.name)],
+      ["电话", phoneMarkup],
+      ["OLT", displayValue(candidate.oltName || "已启用 OLT")],
+      ["ONU 坐标", displayValue(coordinate)]
+    ]));
+    const locationLines = [
+      candidate.address ? `**装机地址**：${escapeCardText(candidate.address)}` : null,
+      candidate.place ? `**所属村 / 小组 / 小区**：${escapeCardText(candidate.place)}` : null,
+      candidate.primaryAddress ? `**一级地址**：${escapeCardText(candidate.primaryAddress)}` : null
+    ].filter(Boolean);
+    if (locationLines.length) elements.push(markdown(locationLines.join("\n")));
+    elements.push({ tag: "hr" });
+    const techPairs = [
+      ...(candidate.deviceNumber ? [["ONU 设备号", displayValue(candidate.deviceNumber)]] : []),
+      ["LOID", displayValue(candidate.loid)],
+      ["SN", displayValue(detail.serialNumber || status.serial || candidate.serialNumber)],
+      ...(candidate.mac ? [["MAC", displayValue(candidate.mac)]] : []),
+      ...(detail.distance || status.distance ? [["距离", displayValue(detail.distance || status.distance)]] : []),
+      ...(detail.lastOnlineTime ? [["最近上线", formatReadTime(detail.lastOnlineTime)]] : []),
+      ...(detail.lastOfflineTime ? [["最近离线", formatReadTime(detail.lastOfflineTime)]] : [])
+    ];
+    elements.push(...card2MetricGrid(techPairs));
+    const actionButtons = [];
+    if (reply.copyLoidQuery?.token && reply.copyLoidQuery?.expiresAt) {
+      actionButtons.push(card2Button("复制 LOID", {
+        token: reply.copyLoidQuery.token,
+        index: 0,
+        action: "onu-copy-loid",
+        expiresAt: reply.copyLoidQuery.expiresAt
+      }, "primary"));
+    }
+    if (reply.primaryAddressQuery?.token && reply.primaryAddressQuery?.expiresAt) {
+      actionButtons.push(card2Button("一级地址光功率查询", {
+        token: reply.primaryAddressQuery.token,
+        index: 0,
+        action: "onu-primary-address-power",
+        expiresAt: reply.primaryAddressQuery.expiresAt
+      }, "primary"));
+    }
+    if (reply.historyQuery?.token && reply.historyQuery?.expiresAt) {
+      actionButtons.push(card2Button("ONU 历史光功率", {
+        token: reply.historyQuery.token,
+        index: 0,
+        action: "onu-history",
+        expiresAt: reply.historyQuery.expiresAt
+      }, "default"));
+    }
+    if (reply.editQuery?.token && reply.editQuery?.expiresAt) {
+      actionButtons.push(card2Button("资料有误", {
+        token: reply.editQuery.token,
+        index: 0,
+        action: "onu-edit-open",
+        expiresAt: reply.editQuery.expiresAt
+      }, "default"));
+    }
+    // 每个操作按钮独占一行通栏，完整展示按钮文字，手机端不易误触也不被截断。
+    if (actionButtons.length) elements.push(...actionButtons);
+    const footerParts = [];
+    if (candidate.recentInstall) {
+      footerParts.push(`一期网管工单：${formatReadTime(candidate.snapshotAt)}（新装或移机，台账还没同步到这户）`);
+    } else if (candidate.snapshotAt) {
+      footerParts.push(`快照：${formatReadTime(candidate.snapshotAt)}`);
+    }
+    const footnote = formatSourceFootnote(reply.interpretationSource);
+    if (footerParts.length) elements.push(markdown(`<font color='grey'>${escapeCardText(footerParts.join(" · "))}</font>`));
+    if (footnote) elements.push(markdown(footnote));
+    return card2({
+      template: online ? "green" : "red",
+      title: "ONU 设备详情",
+      elements
+    });
   }
   if (reply?.kind === "pon-detail") {
     const candidate = reply.candidate ?? {};
@@ -1067,10 +1151,10 @@ function renderDetail(reply) {
         const onuId = String(item.onu?.onuId ?? "");
         const displayName = item.name || "未关联用户";
         const suffix = onlineState(item.phase) && item.rxPower && item.rxPower !== "unknown"
-          ? item.rxPower
+          ? String(item.rxPower).replace(/\s*dBm$/i, "")
           : statusText({ phase: item.phase, rxPower: item.rxPower });
         return {
-          text: { tag: "plain_text", content: `ONU ${onuId} · ${displayName}（${suffix}）`.slice(0, 60) },
+          text: { tag: "plain_text", content: `${onuId} · ${displayName}（${suffix}）`.slice(0, 60) },
           value: onuId
         };
       });
@@ -1105,53 +1189,18 @@ function renderDetail(reply) {
     }
 
     if (reply.sorting?.token && reply.sorting?.expiresAt) {
-      elements.push({
-        tag: "column_set",
-        flex_mode: "none",
-        horizontal_spacing: "8px",
-        columns: [
-          {
-            tag: "column",
-            width: "weighted",
-            weight: 1,
-            elements: [{
-              tag: "button",
-              type: sortMode === "power" ? "primary" : "default",
-              width: "fill",
-              text: { tag: "plain_text", content: "按光功率排序" },
-              behaviors: [{
-                type: "callback",
-                value: {
-                  token: reply.sorting.token,
-                  index: 0,
-                  action: "pon-sort-power",
-                  expiresAt: reply.sorting.expiresAt
-                }
-              }]
-            }]
-          },
-          {
-            tag: "column",
-            width: "weighted",
-            weight: 1,
-            elements: [{
-              tag: "button",
-              type: sortMode === "onu" ? "primary" : "default",
-              width: "fill",
-              text: { tag: "plain_text", content: "按 ONU ID 排序" },
-              behaviors: [{
-                type: "callback",
-                value: {
-                  token: reply.sorting.token,
-                  index: 0,
-                  action: "pon-sort-onu",
-                  expiresAt: reply.sorting.expiresAt
-                }
-              }]
-            }]
-          }
-        ]
-      });
+      elements.push(card2Button("按光功率排序", {
+        token: reply.sorting.token,
+        index: 0,
+        action: "pon-sort-power",
+        expiresAt: reply.sorting.expiresAt
+      }, sortMode === "power" ? "primary" : "default"));
+      elements.push(card2Button("按 ONU ID 排序", {
+        token: reply.sorting.token,
+        index: 0,
+        action: "pon-sort-onu",
+        expiresAt: reply.sorting.expiresAt
+      }, sortMode === "onu" ? "primary" : "default"));
     }
     // 整口状态卡片上的“资料有误”：纠正这个口所属的村 / 小组 / 小区（ADR-096）。
     if (reply.placeFixQuery?.token && reply.placeFixQuery?.expiresAt) {
@@ -1159,7 +1208,7 @@ function renderDetail(reply) {
         tag: "button",
         type: "default",
         width: "fill",
-        text: { tag: "plain_text", content: "资料有误（村 / 小组 / 楼盘）" },
+        text: { tag: "plain_text", content: "资料有误（村/小组/楼盘）" },
         behaviors: [{
           type: "callback",
           value: { token: reply.placeFixQuery.token, index: 0, action: "pon-place-fix-open", expiresAt: reply.placeFixQuery.expiresAt }
@@ -1497,9 +1546,10 @@ function renderReplyCard(reply) {
     const latestSummary = remote && latest
       ? `**最新 ONU RX** <font color='${historyPowerColor(latest.rxOptical)}'>**${historyValue(latest.rxOptical, "dBm")}**</font>`
       : null;
+    const days = Number(history.days) || 30;
     const sourceLabel = remote
       ? `<font color='blue'>网管二期实时查询</font> · ${escapeCardText(history.startDate || "-")} 至 ${escapeCardText(history.endDate || "-")}`
-      : `<font color='green'>本地历史记录</font> · 最近 7 天 · 不触发刷新`;
+      : `<font color='green'>夜间与本地历史记录</font> · 最近 ${days} 天`;
     return {
       msgType: "interactive",
       content: {
@@ -1519,7 +1569,7 @@ function renderReplyCard(reply) {
             ? historyRows
             : [{ tag: "div", text: { tag: "lark_md", content: remote
               ? "查询范围内没有网管二期历史光功率记录。"
-              : "最近 7 天没有本地历史光功率记录。" } }])
+              : `最近 ${days} 天没有本地或夜间历史光功率记录。` } }])
         ]
       }
     };
@@ -1543,6 +1593,7 @@ function createFeishuProductionRuntime({
     "onu-history", "onu-primary-address-power", "village-pon-sample", "village-pon-page",
     "village-region-select", "village-region-all", "village-sparse-check",
     "village-region-page", "village-pon-summary-page", "village-summary-people", "village-summary-overview",
+    "village-summary-pon-detail",
     "village-retest", "onu-edit-open", "onu-edit-submit", "edit-request-approve", "edit-request-reject",
     "pon-onu-detail", "pon-sort-power", "pon-sort-onu", "pon-place-fix-open"
   ]);
@@ -1598,13 +1649,32 @@ function createFeishuProductionRuntime({
     }
   }
 
+  function callbackToastContent(action) {
+    const key = String(action || "");
+    if (["onu-primary-address-power", "pon-sort-power", "pon-sort-onu", "village-pon-sample", "village-summary-pon-detail", "pon-list-detail"].includes(key)) {
+      return "正在读取实时光功率，请稍候…";
+    }
+    if (key === "onu-history") return "正在查询历史光功率，请稍候…";
+    if (key === "pon-onu-detail") return "正在读取用户实时详情，请稍候…";
+    if (["village-retest", "village-sparse-check", "village-region-select", "village-region-all", "pon-pick-choice-repair"].includes(key)) {
+      return "正在检查光功率，请稍候…";
+    }
+    if (["edit-request-approve", "edit-request-reject", "onu-edit-submit"].includes(key)) {
+      return "正在处理，请稍候…";
+    }
+    return "正在加载，请稍候…";
+  }
+
   function dispatchCallback(event) {
     // 定额模式的按钮（quota-*）都会替换原卡片或生成文件，同样先应答再后台处理。
     const action = event?.binding?.action;
     // “查 PON 口 / 抢修验收”的按钮（pon-pick-*、pon-list-*）会替换原卡片或实时读取 OLT，也先应答。
     if ((longRunningCallbackActions.has(action) || /^(?:quota|pon-pick|pon-list|place-fix)-/.test(String(action || ""))) && event?.messageId) {
       void dispatchWithDiagnostics("callback", event).catch(() => {});
-      return Promise.resolve({ kind: "callback-accepted" });
+      return Promise.resolve({
+        kind: "callback-accepted",
+        toast: { type: "info", content: callbackToastContent(action) }
+      });
     }
     return dispatchWithDiagnostics("callback", event);
   }

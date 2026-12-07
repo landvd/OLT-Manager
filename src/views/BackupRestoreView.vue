@@ -2,6 +2,45 @@
   <section>
     <div class="page-head"><div><h1>备份还原</h1></div></div>
     <el-card shadow="never" class="content-card">
+      <template #header>
+        <div class="sync-card-head">
+          <span>双岗数据库与日志同步（端到端加密）</span>
+          <el-tag v-if="cloudSync.configured" type="success" size="small">已配置</el-tag>
+          <el-tag v-else type="info" size="small">未配置口令</el-tag>
+        </div>
+      </template>
+      <div class="muted data-package-tip">
+        <p>在 <strong>Windows</strong> 点「上传」即可把热备数据库和飞书对话日志经 AES-256 加密上传到双岗服务器；在 <strong>Mac</strong> 点「拉取」即可一键同步到本地，AI 端也可直接拉取双岗最新日志分析。</p>
+      </div>
+      <div class="sync-form-row">
+        <el-input v-model="cloudSync.serverUrl" placeholder="双岗同步地址，例如 http://your-sync-server:8089" class="sync-url-input" />
+        <el-input
+          v-model="cloudSync.tokenInput"
+          type="password"
+          show-password
+          :placeholder="cloudSync.hasToken ? `已配置（${cloudSync.maskedToken}），留空保持不变` : '输入双岗同步口令'"
+          class="sync-token-input"
+        />
+        <el-button :loading="cloudSync.saving" @click="saveCloudSyncConfig">保存配置</el-button>
+        <el-button :loading="cloudSync.checking" :disabled="!cloudSync.configured" @click="refreshCloudSyncMeta">检查状态</el-button>
+      </div>
+      <div v-if="cloudSync.remote && cloudSync.remote.exists" class="sync-meta-bar muted">
+        双岗最新快照：<strong>{{ localTime(cloudSync.remote.updatedAt) }}</strong>
+        · 来源 {{ cloudSync.remote.source || "未知" }}
+        · 版本 {{ cloudSync.remote.version || "-" }}
+        · 数据库 {{ formatMb(cloudSync.remote.dbSize) }}
+        · 对话日志 {{ cloudSync.remote.logCount || 0 }} 条
+      </div>
+      <div v-else-if="cloudSync.configured && cloudSync.checked" class="sync-meta-bar muted">
+        双岗服务器连接正常，当前还没有已上传的同步快照。
+      </div>
+      <div class="toolbar" style="margin-top: 12px">
+        <el-button type="primary" :loading="cloudSync.uploading" :disabled="!cloudSync.configured" @click="uploadCloudSync">上传数据库与日志到双岗</el-button>
+        <el-button type="warning" :loading="cloudSync.pulling" :disabled="!cloudSync.configured" @click="pullCloudSync">从双岗拉取数据库与日志</el-button>
+      </div>
+    </el-card>
+
+    <el-card shadow="never" class="content-card">
       <el-alert title="还原备份将覆盖当前系统数据，请在确认备份文件安全后操作。" type="warning" :closable="false" show-icon />
       <div class="toolbar" style="margin-top: 18px">
         <el-button type="primary" @click="exportProjectBackup">导出组合备份</el-button>
@@ -53,13 +92,13 @@
 </template>
 
 <script>
-import { downloadBlob } from "../renderer-services.js";
+import { downloadBlob, localAuthClient } from "../renderer-services.js";
 import { ElMessage } from "element-plus/es/components/message/index.mjs";
 import { ElMessageBox } from "element-plus/es/components/message-box/index.mjs";
 import { detectBackupFormat } from "../backup-format.mjs";
 import { isEncryptedBackupFile } from "../backup-view-state.mjs";
 import { useAppContext } from "../app-context.js";
-import { computed, reactive } from "vue";
+import { computed, onMounted, reactive } from "vue";
 
 const DATA_PACKAGE_OPTIONS = Object.freeze([
   { key: "places", label: "用户归属" },
@@ -83,6 +122,121 @@ export default {
   setup() {
     const ctx = useAppContext();
     const { backupApi } = ctx;
+    const cloudSync = reactive({
+      serverUrl: "",
+      tokenInput: "",
+      hasToken: false,
+      maskedToken: "",
+      configured: false,
+      checked: false,
+      remote: null,
+      saving: false,
+      checking: false,
+      uploading: false,
+      pulling: false
+    });
+
+    function formatMb(bytes) {
+      const value = Number(bytes || 0);
+      if (!Number.isFinite(value) || value <= 0) return "0 MB";
+      return `${(value / 1024 / 1024).toFixed(2)} MB`;
+    }
+
+    async function cloudSyncFetch(path, options = {}) {
+      const response = await localAuthClient.fetch(path, options);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.error || `请求失败（HTTP ${response.status}）`);
+      }
+      return data;
+    }
+
+    function applyCloudSyncConfig(config = {}) {
+      cloudSync.serverUrl = config.serverUrl || "";
+      cloudSync.hasToken = Boolean(config.hasToken);
+      cloudSync.maskedToken = config.maskedToken || "";
+      cloudSync.configured = Boolean(config.configured);
+    }
+
+    async function loadCloudSyncConfig() {
+      try {
+        const data = await cloudSyncFetch("/api/admin/cloud-sync/config");
+        applyCloudSyncConfig(data.config);
+        if (cloudSync.configured) await refreshCloudSyncMeta({ quiet: true });
+      } catch {}
+    }
+
+    async function saveCloudSyncConfig() {
+      cloudSync.saving = true;
+      try {
+        const data = await cloudSyncFetch("/api/admin/cloud-sync/config", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            serverUrl: cloudSync.serverUrl,
+            ...(cloudSync.tokenInput.trim() ? { token: cloudSync.tokenInput.trim() } : {})
+          })
+        });
+        cloudSync.tokenInput = "";
+        applyCloudSyncConfig(data.config);
+        ElMessage.success("双岗同步配置已保存");
+        if (cloudSync.configured) await refreshCloudSyncMeta({ quiet: true });
+      } catch (error) {
+        ElMessage.error(error.message || "保存同步配置失败");
+      } finally {
+        cloudSync.saving = false;
+      }
+    }
+
+    async function refreshCloudSyncMeta({ quiet = false } = {}) {
+      cloudSync.checking = true;
+      try {
+        const data = await cloudSyncFetch("/api/admin/cloud-sync/meta");
+        cloudSync.remote = data.remote || { exists: false };
+        cloudSync.checked = true;
+        if (!quiet) ElMessage.success(cloudSync.remote.exists ? "已获取双岗最新快照状态" : "双岗连接正常，暂无快照");
+      } catch (error) {
+        if (!quiet) ElMessage.error(error.message || "连接双岗服务器失败");
+      } finally {
+        cloudSync.checking = false;
+      }
+    }
+
+    async function uploadCloudSync() {
+      cloudSync.uploading = true;
+      try {
+        const data = await cloudSyncFetch("/api/admin/cloud-sync/upload", { method: "POST" });
+        applyCloudSyncConfig(data.config);
+        const res = data.result || {};
+        ElMessage.success(`已加密上传到双岗（数据库 ${formatMb(res.dbSize)}，对话日志 ${res.logCount || 0} 条）`);
+        await refreshCloudSyncMeta({ quiet: true });
+      } catch (error) {
+        ElMessage.error(error.message || "上传到双岗失败");
+      } finally {
+        cloudSync.uploading = false;
+      }
+    }
+
+    async function pullCloudSync() {
+      try {
+        await ElMessageBox.confirm(
+          "将从双岗服务器拉取最新数据库和对话日志并覆盖本机数据库（覆盖前本机会自动留一份备份）。确认继续？",
+          "确认从双岗同步到本地",
+          { type: "warning", confirmButtonText: "确认拉取并覆盖" }
+        );
+        cloudSync.pulling = true;
+        const data = await cloudSyncFetch("/api/admin/cloud-sync/pull", { method: "POST" });
+        applyCloudSyncConfig(data.config);
+        ElMessage.success(`已同步双岗数据（对话日志 ${data.meta?.logCount || 0} 条），正在刷新页面`);
+        window.setTimeout(() => window.location.reload(), 600);
+      } catch (error) {
+        if (error !== "cancel" && error !== "close") ElMessage.error(error.message || "从双岗拉取失败");
+      } finally {
+        cloudSync.pulling = false;
+      }
+    }
+
+    onMounted(loadCloudSyncConfig);
     const dataPackage = reactive({
       categories: DATA_PACKAGE_OPTIONS.map((item) => item.key),
       exporting: false,
@@ -219,7 +373,8 @@ export default {
       }
     }
 
-    return { ...ctx, DATA_PACKAGE_OPTIONS, TABLE_NAMES, dataPackage, dataPackageRows, toggleCategory, platformName, localTime,
+    return { ...ctx, DATA_PACKAGE_OPTIONS, TABLE_NAMES, cloudSync, formatMb, saveCloudSyncConfig, refreshCloudSyncMeta, uploadCloudSync, pullCloudSync,
+      dataPackage, dataPackageRows, toggleCategory, platformName, localTime,
       exportProjectBackup, triggerProjectRestore, restoreProjectBackup, exportDataPackage, triggerDataPackageImport, inspectDataPackageFile, importDataPackage };
   }
 };
@@ -229,4 +384,9 @@ export default {
 .data-package-tip p { margin: 0 0 6px; line-height: 1.6; }
 .data-package-categories { margin: 8px 0 12px; }
 .data-package-table { margin: 10px 0; }
+.sync-card-head { display: flex; align-items: center; gap: 8px; }
+.sync-form-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.sync-url-input { flex: 1 1 260px; }
+.sync-token-input { flex: 1 1 220px; }
+.sync-meta-bar { margin-top: 10px; font-size: 13px; }
 </style>

@@ -442,10 +442,10 @@ export function createOltDataGateway({
     };
   }
 
-  async function readOnuHistoryImpl({ oltId, coordinate, days = 7, limit = 48 } = {}) {
+  async function readOnuHistoryImpl({ oltId, coordinate, days = 30, limit = 48 } = {}) {
     const [olt] = await resolveOlts([requiredText(oltId, "OLT ID")]);
     const onu = normalizeCoordinate(coordinate);
-    const safeDays = Math.max(1, Math.min(7, Number(days) || 7));
+    const safeDays = Math.max(1, Math.min(30, Number(days) || 30));
     const safeLimit = Math.max(1, Math.min(48, Number(limit) || 48));
     const rows = await getOnuStatusHistory({
       oltId: olt.id,

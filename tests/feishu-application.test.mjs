@@ -424,15 +424,24 @@ test("Feishu direct OLT IPv4 PON query uses the exact read-only gateway seam", a
   const spaced = await app.handleMessage({
     eventId: "evt-direct-ip-spaced", openId: "ou-1", chatId: "oc-direct", text: "192.0.2.1 7/12"
   });
+  const alarmPasted = await app.handleMessage({
+    eventId: "evt-direct-ip-alarm",
+    openId: "ou-1",
+    chatId: "oc-direct",
+    text: "No.28574\n[惊恐]ZTE-WARRING\nPON口光纤中断告警 | 厚街 | 2026-12-07 11:55:31 | 192.0.2.1 | 7/5 | 影响27户\n\n厚街基础2-4格 | 广东省东莞市厚街镇测试村1巷1号"
+  });
   assert.equal(result.kind, "pon-detail");
   assert.equal(spaced.kind, "pon-detail");
+  assert.equal(alarmPasted.kind, "pon-detail");
   assert.equal(result.candidate.address, "测试光交箱");
   assert.deepEqual(calls, [
     { oltIp: "192.0.2.1", board: "7", pon: "8", oltIds: ["olt-1"] },
-    { oltIp: "192.0.2.1", board: "7", pon: "12", oltIds: ["olt-1"] }
+    { oltIp: "192.0.2.1", board: "7", pon: "12", oltIds: ["olt-1"] },
+    { oltIp: "192.0.2.1", board: "7", pon: "5", oltIds: ["olt-1"] }
   ]);
   assert.deepEqual(result.candidate.pon, { chassis: "1", board: "7", pon: "8" });
   assert.deepEqual(spaced.candidate.pon, { chassis: "1", board: "7", pon: "12" });
+  assert.deepEqual(alarmPasted.candidate.pon, { chassis: "1", board: "7", pon: "5" });
 });
 
 test("Feishu direct OLT IPv4 PON query does not partially consume a four-part coordinate", async () => {
@@ -695,18 +704,18 @@ test("ONU detail copy LOID and history callbacks use opaque bindings and exact s
   });
   assert.equal(history.kind, "onu-history");
   assert.deepEqual(dataGateway.calls.at(-1), ["history", {
-    oltId: "olt-1", coordinate: { chassis: "1", board: "7", pon: "8", onuId: "1" }, days: 7, limit: 48
+    oltId: "olt-1", coordinate: { chassis: "1", board: "7", pon: "8", onuId: "1" }, days: 30, limit: 48
   }]);
   assert.equal(stateStore.value().auditArchive.at(-1).queryType, "read_onu_history");
 });
 
-test("ONU history falls back to local read-only history when remote optical history is unavailable", async () => {
+test("ONU history reads local/nightly history directly without calling remote OSS historical optical", async () => {
   const stateStore = directStore();
   const dataGateway = detailGateway();
+  let remoteCalled = false;
   dataGateway.readOnuHistoricalOptical = async () => {
-    const error = new Error("网管二期会话已失效");
-    error.code = "HISTORICAL_OPTICAL_SESSION_EXPIRED";
-    throw error;
+    remoteCalled = true;
+    throw new Error("should not call remote historical optical");
   };
   const app = createFeishuQueryApplication({
     stateStore, gateway: dataGateway,
@@ -724,6 +733,7 @@ test("ONU history falls back to local read-only history when remote optical hist
       expiresAt: detail.historyQuery.expiresAt
     }
   });
+  assert.equal(remoteCalled, false);
   assert.equal(history.kind, "onu-history");
   assert.equal(history.history.source, undefined);
   assert.equal(history.history.rows.length, 1);

@@ -416,7 +416,7 @@ test("资料有误（整口状态）：默认选这个口现在归属的村；�
   const page2 = await click(list, "pon-list-page", { page: 2 }, { chatId: "oc-1" });
   const detail = await click(page2, "pon-list-detail", { index: 1 }, { chatId: "oc-1" });
   assert.equal(detail.kind, "pon-detail");
-  assert.match(JSON.stringify(renderReply(detail).content), /资料有误（村 \/ 小组 \/ 楼盘）/);
+  assert.match(JSON.stringify(renderReply(detail).content), /资料有误（村\/小组\/楼盘）/);
   const form = await app.handleCallback({ eventId: "f5", openId: "ou-1", chatId: "oc-1", verifiedByTransport: true,
     binding: { token: detail.placeFixQuery.token, index: 0, action: "pon-place-fix-open", expiresAt: detail.placeFixQuery.expiresAt } });
   assert.equal(form.pons.length, 1);

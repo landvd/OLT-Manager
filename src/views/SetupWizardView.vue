@@ -884,7 +884,7 @@ export default {
         const data = await oltAdminApi.save(state.wizard.oltDrafts.map(normalizeAdminOltRow));
         state.olts = data.olts;
         state.adminOlts = (data.adminOlts || data.olts).map(normalizeAdminOltRow);
-        if (!state.olts.some((olt) => olt.id === state.selectedOltId)) {
+        if (state.selectedOltId !== ctx.ALL_OLT_ID && !state.olts.some((olt) => olt.id === state.selectedOltId)) {
           state.selectedOltId = state.olts[0]?.id || "";
         }
         ElMessage.success(`已成功纳管 ${state.olts.length} 台 OLT 设备！`);

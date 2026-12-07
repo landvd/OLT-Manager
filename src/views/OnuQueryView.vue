@@ -40,6 +40,9 @@
         :empty-text="onuEmptyText"
         @sort-change="handleOnuSort"
       >
+        <el-table-column v-if="isAllOltSelected" prop="oltName" label="OLT" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.oltName || row.oltHost || "-" }}</template>
+        </el-table-column>
         <el-table-column prop="coordinate" label="槽/板卡/PON/ID" sortable="custom" min-width="150">
           <template #default="{ row }">{{ onuCoordinateLabel(row) }}</template>
         </el-table-column>
@@ -137,7 +140,7 @@ export default {
   name: "OnuQueryView",
   setup() {
     const ctx = useAppContext();
-    const { applyOssResourceConfig, currentPonPorts, fetchProjects, loadOnus, onuApi, onuGroupCounts, ossResourceApi, saveFilters, selectedOlt, sendTerminalInput, state, switchOltForGlobalSearch } = ctx;
+    const { applyOssResourceConfig, currentPonPorts, fetchProjects, isAllOltSelected, loadOnus, onuApi, onuGroupCounts, ossResourceApi, saveFilters, selectedOlt, sendTerminalInput, state, switchOltForGlobalSearch } = ctx;
 
     const chassisOptions = computed(() => uniqueSorted(currentPonPorts.value.map((port) => port.chassis), true));
 
@@ -160,7 +163,7 @@ export default {
 
     const sortedOnuRows = computed(() => sortOnuRows(state.onuRows, state.sort));
 
-    const onuEmptyText = computed(() => onuEmptyTextFor(state.filters));
+    const onuEmptyText = computed(() => onuEmptyTextFor(state.filters, { isAllOlt: isAllOltSelected.value }));
 
     async function ensureProjectsLoaded(open) {
       if (open === false || state.projects.length) return;
@@ -177,7 +180,7 @@ export default {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            oltId: row.oltId || state.selectedOltId,
+            oltId: row.oltId || (isAllOltSelected.value ? "" : state.selectedOltId),
             chassis: String(row.chassis ?? ""),
             board: String(row.board ?? row.slot ?? ""),
             slot: String(row.board ?? row.slot ?? ""),
@@ -266,7 +269,7 @@ export default {
 
     function openTerminalForOnuConfig(row) {
       if (!row) return;
-      const olt = selectedOlt.value || {};
+      const olt = state.olts.find((item) => item.id === row.oltId || (row.oltHost && item.host === row.oltHost)) || selectedOlt.value || {};
       const commands = buildOnuConfigTerminalCommands({
         vendor: olt.vendor,
         model: olt.model,
@@ -297,6 +300,7 @@ export default {
         });
         state.terminal.status = `已自动执行只读查看命令：${commands.join(" & ")}`;
       } else {
+        state.terminal.targetOltId = olt.id || "";
         state.terminal.pendingCommands = commands;
         state.terminal.pendingCommand = commands[0];
         state.terminal.status = `正在连接终端并自动执行：${commands.join(" & ")}...`;

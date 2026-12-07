@@ -146,7 +146,7 @@ export default {
         const data = await oltAdminApi.save(state.adminOlts.map(normalizeAdminOltRow));
         state.olts = data.olts;
         state.adminOlts = (data.adminOlts || data.olts).map(normalizeAdminOltRow);
-        if (!state.olts.some((olt) => olt.id === state.selectedOltId)) state.selectedOltId = state.olts[0]?.id || "";
+        if (state.selectedOltId !== ctx.ALL_OLT_ID && !state.olts.some((olt) => olt.id === state.selectedOltId)) state.selectedOltId = state.olts[0]?.id || "";
         ElMessage.success("设备信息已保存");
       } catch (error) {
         ElMessage.error(error.message);

@@ -91,7 +91,7 @@ test("in-process Feishu gateway bounds ONU history and rejects unsafe projection
     }
   }) });
   await assert.rejects(() => gateway.readOnuHistory({ oltId: "olt-1", coordinate, days: 7, limit: 48 }), /contract violation/);
-  await assert.rejects(() => gateway.readOnuHistory({ oltId: "olt-1", coordinate, days: 8, limit: 48 }), /contract violation/);
+  await assert.rejects(() => gateway.readOnuHistory({ oltId: "olt-1", coordinate, days: 31, limit: 48 }), /contract violation/);
 });
 
 test("in-process Feishu gateway fails closed when remote historical optical is unavailable", async () => {

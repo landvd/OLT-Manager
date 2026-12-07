@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  ALL_OLT_ID,
   dashboardFreshnessFor,
   dashboardMetricsFor,
   dashboardWorkItemsFor,
@@ -41,6 +42,9 @@ test("ONU summary and empty-state text remain deterministic for zero values and 
     { label: "登录中", value: 0, key: "logging" },
     { label: "同步中", value: 0, key: "sync" }
   ]);
+  assert.equal(ALL_OLT_ID, "__ALL__");
   assert.equal(onuEmptyTextFor({}), "请输入地址，或选择槽、板卡和 PON 口后点击搜索。");
+  assert.equal(onuEmptyTextFor({}, { isAllOlt: true }), "当前为所有 OLT，请输入搜索条件（姓名 / 地址 / 序列号 / LOID）后点击搜索，或切换为单台 OLT 查看整机列表。");
+  assert.equal(onuEmptyTextFor({ search: "alice" }, { isAllOlt: true }), "没有匹配到 ONU，请确认地址、槽、板卡和 PON 口。");
   assert.equal(onuEmptyTextFor({ search: "alice" }), "没有匹配到 ONU，请确认地址、槽、板卡和 PON 口。");
 });

@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRequire } from "node:module";
 import { createFeishuQueryApplication, REPEAT_LAST_MENU_KEY } from "../src/feishu/application.mjs";
 import { emptyFeishuState } from "../src/feishu/state.mjs";
 import { createInProcessFeishuGateway } from "../src/feishu/gateway-contract.mjs";
 import { createOltDataGateway } from "../src/olt-data-gateway.mjs";
 import { handleEditRequestRoutes } from "../src/edit-request-routes.mjs";
 import { createEditRequestService } from "../src/edit-request-service.mjs";
+
+const require = createRequire(import.meta.url);
+const { renderReply } = require("../src/feishu/production-runtime.cjs");
 
 function makeGateway() {
   const olts = [{ id: "olt-a", name: "OLT-A", host: "192.0.2.1", vendor: "zte", model: "C300", enabled: true }];
@@ -231,4 +235,81 @@ test("桌面端资料修改审批接口：支持同意（可改值）与驳回",
   assert.equal(rejected.payload.ok, true);
   assert.equal(rejected.payload.outcome.status, "rejected");
   assert.equal(requests[1].status, "rejected");
+});
+
+test("候选用户卡片瘦身：含归属与快捷拨号，快照时间统一放底部", () => {
+  const card = renderReply({
+    kind: "candidate-set",
+    authorizedCount: 2,
+    page: 1,
+    pageSize: 5,
+    selection: { token: "cand-tok", expiresAt: "2026-08-05T00:05:00.000Z" },
+    candidates: [
+      { name: "张三", place: "厚街村/下栅小组", phone: "13800001111", address: "厚街镇下栅1号", oltName: "OLT A", onu: { chassis: "1", board: "1", pon: "1", onuId: "1" }, snapshotAt: "2026-08-05T00:00:00.000Z" },
+      { name: "张四", place: "厚街村/上栅小组", phone: "13800002222", address: "厚街镇上栅2号", oltName: "OLT A", onu: { chassis: "1", board: "1", pon: "2", onuId: "2" }, snapshotAt: "2026-08-05T00:00:00.000Z" }
+    ]
+  });
+  const text = card.content;
+  assert.match(text, /厚街村\/下栅小组/);
+  assert.match(text, /tel:13800001111/);
+  // 快照时间只统一出现在底部一次，不再每户重复
+  assert.equal((text.match(/资料快照：/g) || []).length, 1);
+});
+
+test("抢修验收按 PON 口查看可直接打开该口的整口 ONU 状态大盘", async () => {
+  const sent = [];
+  const gateway = {
+    ...makeGateway(),
+    async queryVillagePons() {
+      return {
+        total: 1, authorizedCount: 1, offset: 0, limit: 5, hasMore: false,
+        mainCount: 1, sparseCount: 0, region: null,
+        candidates: [{ candidateId: "olt-a:1/7/8", oltId: "olt-a", oltName: "OLT-A", address: "测试一级地址", pon: { chassis: "1", board: "7", pon: "8" }, matchedUserCount: 2 }]
+      };
+    },
+    async villageRegionMenu() { return { village: "测试村", region: null, discovered: false, regions: [] }; },
+    async readPonRepairComparison() {
+      return {
+        status: "compared",
+        baselineRange: { from: "2026-10-01", to: "2026-10-07" },
+        counts: { total: 10, recovered: 8, normal: 5, slight: 0, degraded: 3, notRecovered: 2, powerOff: 0, offlineBefore: 0, offlineUnknown: 0, noBaseline: 0 },
+        pattern: "branch",
+        patternText: "部分分光支路变差",
+        degraded: [{ onuId: "1", name: "张三", address: "测试村1号", before: -20, after: -24, delta: -4 }],
+        notRecovered: []
+      };
+    }
+  };
+  let resolveSummary;
+  const summaryDone = new Promise((r) => { resolveSummary = r; });
+  const app = createFeishuQueryApplication({
+    gateway,
+    interpret: dummyInterpret,
+    stateStore: makeStateStore(),
+    send: async (chatId, reply, options = {}) => {
+      sent.push({ chatId, reply, options });
+      if (reply.kind === "village-pon-summary") resolveSummary(reply);
+    }
+  });
+
+  await app.handleMessage({ eventId: "msg-repair-1", kind: "direct", openId: "ou-9", chatId: "oc-9", text: "查测试村抢修情况", verifiedByTransport: true });
+  const summary = await summaryDone;
+  assert.equal(summary.kind, "village-pon-summary");
+
+  // 从“按 PON 口查看”直接选第 0 个口打开整口状态大盘
+  sent.length = 0;
+  const ponDetail = await app.handleCallback({
+    eventId: "cb-summary-pon-1",
+    kind: "callback",
+    openId: "ou-9",
+    chatId: "oc-9",
+    binding: { token: summary.selection.token, index: 0, action: "village-summary-pon-detail", page: 1, expiresAt: summary.selection.expiresAt },
+    formValue: { findingIndex: "0" },
+    verifiedByTransport: true
+  });
+  assert.equal(ponDetail.kind, "pon-detail");
+  assert.equal(ponDetail.candidate.pon.board, "7");
+  assert.equal(ponDetail.candidate.pon.pon, "8");
+  // 新发整口大盘卡片，不覆盖原抢修验收卡片
+  assert.equal(sent.at(-1).options?.replaceOriginal, undefined);
 });

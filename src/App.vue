@@ -56,6 +56,7 @@
             <span class="header-label">当前 OLT</span>
             <el-select v-model="state.selectedOltId" filterable class="olt-select" @change="handleOltChange">
               <el-option v-for="olt in state.olts" :key="olt.id" :label="olt.name" :value="olt.id" />
+              <el-option v-if="state.olts.length > 1" label="所有 OLT" :value="ALL_OLT_ID" />
             </el-select>
           </template>
           <span v-else class="header-scope">全网视图 · {{ state.olts.length }} 台 OLT</span>
@@ -163,6 +164,7 @@ import {
 } from "./setup-wizard.mjs";
 import { defaultProfileForModel, defaultProfileForVendor, profileById, profilesForVendor } from "./device-profiles.mjs";
 import { createPonPortFilterState } from "./pon-admin-filter.mjs";
+import { ALL_OLT_ID } from "./dashboard-view-state.mjs";
 import { onuCoordinateLabel, ponCoordinateKey } from "./pon-coordinate.mjs";
 import { createLocalAuthApi } from "./local-auth-api.mjs";
 import { createOnuListState, findPonAddressMatch } from "./onu-list-state.mjs";
@@ -266,10 +268,14 @@ export default {
     const state = reactive({ ...createInitialAppState(), ...createOnuListState() });
     state.terminal.pasteMode = readTerminalPasteMode();
 
-    const selectedOlt = computed(() => state.olts.find((olt) => olt.id === state.selectedOltId) || state.olts[0] || {});
+    const isAllOltSelected = computed(() => state.selectedOltId === ALL_OLT_ID);
+    const selectedOlt = computed(() => (isAllOltSelected.value
+      ? {}
+      : (state.olts.find((olt) => olt.id === state.selectedOltId) || state.olts[0] || {})));
     let mergedOnuSyncTimer = null;
     const showOltSelector = computed(() => !["dashboard", "install", "systemSettings", "systemUpdate", "backupRestore", "villageRegions", "agentKnowledge", "feishuLogs", "quotaBudget"].includes(state.activeView));
     const snmpStatusTag = computed(() => {
+      if (isAllOltSelected.value) return { type: "info", text: `全部 ${state.olts.length} 台 OLT` };
       if (!state.status.snmpState) return { type: "info", text: "SNMP 检测中" };
       return state.status.reachable ? { type: "success", text: "SNMP 正常" } : { type: "warning", text: "SNMP 不可达" };
     });
@@ -618,6 +624,10 @@ export default {
     }
 
     async function loadStatus() {
+      if (isAllOltSelected.value) {
+        state.status = {};
+        return;
+      }
       state.loading.status = true;
       try {
         state.status = await onuApi.status();
@@ -926,7 +936,15 @@ export default {
         }
       });
       try {
-        const result = await window.oltManagerDesktop.terminal.create({ oltId: state.selectedOltId });
+        const targetOltId = state.terminal.targetOltId || (isAllOltSelected.value ? "" : state.selectedOltId);
+        state.terminal.targetOltId = "";
+        if (!targetOltId) {
+          state.terminal.ended = true;
+          state.terminal.status = "当前为所有 OLT，请先在顶部选择一台具体 OLT 再打开终端。";
+          ElMessage.warning(state.terminal.status);
+          return;
+        }
+        const result = await window.oltManagerDesktop.terminal.create({ oltId: targetOltId });
         state.terminal.sessionId = result.sessionId;
         terminalFitAddon.fit();
         const dims = terminalInstance.cols && terminalInstance.rows
@@ -1398,11 +1416,17 @@ export default {
 
     async function loadOnus(options = {}) {
       const showProgress = options.showProgress ?? state.activeView === "onus";
+      const matchedPort = applyAddressSearchToPon();
+      const hasQueryFilter = [state.filters.search, state.filters.chassis, state.filters.slot, state.filters.pon]
+        .some((value) => String(value || "").trim() !== "");
+      if (isAllOltSelected.value && !matchedPort && !hasQueryFilter) {
+        state.onuRows = [];
+        return;
+      }
       state.loading.onus = true;
       if (showProgress) startOnuLoading();
       try {
         if (showProgress) setOnuLoadingProgress(18, "正在匹配地址、槽板和 PON 条件...", "解析条件");
-        const matchedPort = applyAddressSearchToPon();
         if (matchedPort) {
           if (showProgress) setOnuLoadingProgress(38, `已匹配 ${matchedPort.oltIp}，正在切换当前 OLT...`, "切换 OLT");
           await switchOltForGlobalSearch(matchedPort.oltIp);
@@ -1458,8 +1482,11 @@ export default {
 
     async function loadResourceUsers() {
       const keyword = state.resource.search.trim();
-      if (!keyword && !selectedOlt.value.id) return;
-      const data = await resourceSyncApi.listMergedSnapshots({ oltId: selectedOlt.value.id, keyword });
+      if (!isAllOltSelected.value && !keyword && !selectedOlt.value.id) return;
+      const data = await resourceSyncApi.listMergedSnapshots({
+        oltId: isAllOltSelected.value ? "" : selectedOlt.value.id,
+        keyword
+      });
       state.resource.users = data.rows || [];
       state.resource.userPage = 1;
       return data;
@@ -1619,10 +1646,10 @@ export default {
 
 
     async function loadResourceManagement() {
-      const oltId = selectedOlt.value.id;
+      const oltId = isAllOltSelected.value ? "" : selectedOlt.value.id;
       const [configResult, usersResult, ossResult, mergedResult] = await Promise.allSettled([
         resourceManagementApi.config(),
-        oltId ? loadResourceUsers() : Promise.resolve({ rows: [] }),
+        (isAllOltSelected.value || oltId) ? loadResourceUsers() : Promise.resolve({ rows: [] }),
         ossResourceApi.config(),
         loadMergedOnuSyncState()
       ]);
@@ -2269,6 +2296,8 @@ export default {
       analyzeHistoricalOpticalSeries,
       terminalHost,
       state,
+      ALL_OLT_ID,
+      isAllOltSelected,
       showOltSelector,
       activePlanOlt,
       selectedOlt,

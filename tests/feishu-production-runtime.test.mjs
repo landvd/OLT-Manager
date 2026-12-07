@@ -246,7 +246,9 @@ test("production runtime acknowledges long village page callbacks before backgro
     open_message_id: "mid-1",
     action: { value: JSON.stringify({ token: "opaque", index: 0, action: "village-pon-page", page: 2 }) }
   });
-  assert.deepEqual(accepted, { kind: "callback-accepted" });
+  assert.equal(accepted.kind, "callback-accepted");
+  assert.equal(accepted.toast?.type, "info");
+  assert.ok(accepted.toast?.content);
   await startedPromise;
   assert.equal(callbackEvent.messageId, "mid-1");
   release();
@@ -279,7 +281,8 @@ test("production runtime acknowledges in-place card switches before patching the
       event_id: `cb-switch-${index}`, operator: { open_id: "ou-1" }, open_chat_id: "oc-1", open_message_id: "mid-1",
       action: { value: JSON.stringify({ token: "opaque", index: 0, action, page: 2 }) }
     });
-    assert.deepEqual(accepted, { kind: "callback-accepted" }, action);
+    assert.equal(accepted.kind, "callback-accepted", action);
+    assert.equal(accepted.toast?.type, "info", action);
   }
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(events, ["village-region-page", "village-pon-summary-page", "village-summary-people", "village-summary-overview"]);
@@ -408,31 +411,38 @@ test("production runtime renders ONU details as a rich Feishu card", () => {
     }
   });
   assert.equal(result.msgType, "interactive");
+  assert.equal(result.content.schema, "2.0");
   assert.equal(result.content.header.title.content, "ONU 设备详情");
   assert.equal(result.content.header.template, "green");
   const serialized = JSON.stringify(result.content);
-  assert.match(serialized, /用户与位置/);
   assert.match(serialized, /张三/);
   assert.match(serialized, /装机地址/);
   assert.match(serialized, /山仔村一巷 1 号/);
   assert.match(serialized, /一级地址/);
   assert.match(serialized, /合成山仔村一区/);
-  assert.match(serialized, /ONU 技术状态/);
   assert.match(serialized, /SN-1/);
   assert.match(serialized, /快照：2026-08-05 08:00:00/);
   assert.match(serialized, /复制 LOID/);
   assert.match(serialized, /一级地址光功率查询/);
   assert.match(serialized, /ONU 历史光功率/);
-  const actionLabels = result.content.elements
-    .filter((element) => element.tag === "action")
-    .map((element) => element.actions[0]?.text?.content);
+  // 核心状态与光功率置顶在第一块
+  assert.match(JSON.stringify(result.content.body.elements[0]), /接收光功率/);
+  const collectButtons = (nodes) => {
+    const out = [];
+    for (const node of nodes || []) {
+      if (node.tag === "button") out.push(node);
+      if (node.columns) for (const col of node.columns) out.push(...collectButtons(col.elements));
+      if (node.elements) out.push(...collectButtons(node.elements));
+    }
+    return out;
+  };
+  const buttons = collectButtons(result.content.body.elements);
+  const actionLabels = buttons.map((btn) => btn.text?.content);
   assert.ok(actionLabels.indexOf("复制 LOID") < actionLabels.indexOf("一级地址光功率查询"));
-  const copyAction = result.content.elements
-    .find((element) => element.actions?.[0]?.text?.content === "复制 LOID")?.actions[0];
-  assert.deepEqual(copyAction.value, {
+  const copyAction = buttons.find((btn) => btn.text?.content === "复制 LOID");
+  assert.deepEqual(copyAction.behaviors[0].value, {
     token: "copy-loid-token", index: 0, action: "onu-copy-loid", expiresAt: "2026-08-05T00:05:00.000Z"
   });
-  assert.ok(result.content.elements.at(-1).tag === "action");
   assert.doesNotMatch(serialized, /接口/);
   assert.doesNotMatch(serialized, /192\.0\.2\.10\/1\/7\/8:1/);
   assert.doesNotMatch(serialized, /secret|community/i);
@@ -453,7 +463,7 @@ test("production runtime renders LOID copy text and bounded local ONU history", 
   });
   const serialized = JSON.stringify(history.content);
   assert.equal(history.msgType, "interactive");
-  assert.match(serialized, /本地历史记录.*不触发刷新/);
+  assert.match(serialized, /夜间与本地历史记录.*最近 7 天/);
   assert.match(serialized, /2026-08-04 08:00:00/);
   assert.match(serialized, /在线/);
   assert.match(serialized, /-21 dBm/);
@@ -462,7 +472,7 @@ test("production runtime renders LOID copy text and bounded local ONU history", 
   const empty = renderReply({
     kind: "onu-history", candidate: {}, history: { days: 7, rows: [] }
   });
-  assert.match(JSON.stringify(empty.content), /最近 7 天没有本地历史光功率记录/);
+  assert.match(JSON.stringify(empty.content), /最近 7 天没有本地或夜间历史光功率记录/);
 });
 
 test("production runtime renders remote ONU history as readable metric rows", () => {
@@ -537,12 +547,12 @@ test("production runtime renders PON status as a bounded dashboard card", () => 
     action: "pon-onu-detail",
     expiresAt: "2026-08-05T00:05:00.000Z"
   });
-  const sortRow = elements.find((element) => element.tag === "column_set" &&
-    element.columns?.some((column) => column.elements?.[0]?.behaviors?.[0]?.value?.action === "pon-sort-power"));
-  assert.ok(sortRow);
-  assert.ok(elements.indexOf(sortRow) > elements.findIndex((element) =>
+  const sortButtons = elements.filter((element) => element.tag === "button" &&
+    ["pon-sort-power", "pon-sort-onu"].includes(element.behaviors?.[0]?.value?.action));
+  assert.equal(sortButtons.length, 2);
+  assert.ok(elements.indexOf(sortButtons[0]) > elements.findIndex((element) =>
     element.content?.includes("读取时间")));
-  assert.deepEqual(sortRow.columns.map((column) => column.elements[0].behaviors[0].value), [
+  assert.deepEqual(sortButtons.map((button) => button.behaviors[0].value), [
     {
       token: "pon-sort-token",
       index: 0,
@@ -669,11 +679,23 @@ test("production runtime renders village summary overview, PON pages and outage"
       historicalAt: "2026-08-04T00:00:00Z", difference: 1, source: "oss-ngb" }, message: "" } }],
     page: 1, pageCount: 2, selection
   };
+  const collectActionNames = (card) => {
+    const out = [];
+    const walk = (nodes) => {
+      for (const node of nodes || []) {
+        if (node.tag === "button" && node.behaviors?.[0]?.value?.action) out.push(node.behaviors[0].value.action);
+        if (node.columns) for (const col of node.columns) walk(col.elements);
+        if (node.elements) walk(node.elements);
+      }
+    };
+    walk(card.content.body?.elements || card.content.elements);
+    return out;
+  };
   const overview = renderReply(finding);
   const overviewSerialized = JSON.stringify(overview.content);
+  assert.equal(overview.content.schema, "2.0");
   assert.match(overviewSerialized, /需复核（口）/);
-  const buttons = overview.content.elements.at(-1).actions.map((action) => action.value.action);
-  assert.deepEqual(buttons, ["village-pon-summary-page"]);
+  assert.deepEqual(collectActionNames(overview), ["village-pon-summary-page"]);
 
   const pons = renderReply({ ...finding, view: "pons" });
   const ponsSerialized = JSON.stringify(pons.content);
@@ -681,7 +703,7 @@ test("production runtime renders village summary overview, PON pages and outage"
   assert.match(ponsSerialized, /PON 1\/2\/3/);
   assert.match(ponsSerialized, /一级地址-1/);
   assert.match(ponsSerialized, /抽测 -21.00 dBm → -20.00 dBm/);
-  assert.deepEqual(pons.content.elements.at(-1).actions.map((action) => action.value.action), ["village-summary-overview", "village-pon-summary-page"]);
+  assert.deepEqual(collectActionNames(pons), ["village-summary-pon-detail", "village-summary-overview", "village-pon-summary-page"]);
 
   const outage = renderReply({
     kind: "village-pon-summary", village: "示例村", total: 1, abnormalCount: 0, outageCount: 1, incompleteCount: 0,
@@ -719,8 +741,16 @@ test("production runtime renders repair overview with preview lists and full peo
   assert.match(serialized, /tel:13800000001/);
   assert.match(serialized, /基线：10-01 至 10-07/);
   assert.match(serialized, /另有 3 个零星相关口未检查/);
-  assert.deepEqual(overview.content.elements.at(-1).actions.map((action) => action.value.action),
-    ["village-summary-people", "village-pon-summary-page", "village-sparse-check"]);
+  const actions = [];
+  const walkBtns = (nodes) => {
+    for (const node of nodes || []) {
+      if (node.tag === "button" && node.behaviors?.[0]?.value?.action) actions.push(node.behaviors[0].value.action);
+      if (node.columns) for (const col of node.columns) walkBtns(col.elements);
+      if (node.elements) walkBtns(node.elements);
+    }
+  };
+  walkBtns(overview.content.body.elements);
+  assert.deepEqual(actions, ["village-summary-people", "village-pon-summary-page", "village-sparse-check"]);
 
   const people = JSON.stringify(renderReply({ ...reply, view: "people" }).content);
   assert.match(people, /用户7/);
@@ -801,14 +831,14 @@ test("production runtime renders village repair inspection verdict and top worst
   assert.match(serialized, /王五/);
 });
 
-test("production runtime renders interpretationSource footnotes for LLM and local rules", () => {
+test("production runtime hides interpretationSource footnotes on Feishu cards", () => {
   const llmDetail = renderReply({
     kind: "onu-detail",
     candidate: { name: "李四", onu: { chassis: "1", board: "1", pon: "1", onuId: "1" } },
     detail: { status: { phase: "online", rxPower: "-19.00 dBm" } },
     interpretationSource: { type: "llm", model: "deepseek-chat" }
   });
-  assert.match(JSON.stringify(llmDetail.content), /AI 大模型驱动解析 \(deepseek-chat\)/);
+  assert.doesNotMatch(JSON.stringify(llmDetail.content), /AI 大模型驱动解析/);
 
   const ruleDetail = renderReply({
     kind: "onu-detail",
@@ -816,7 +846,7 @@ test("production runtime renders interpretationSource footnotes for LLM and loca
     detail: { status: { phase: "online", rxPower: "-19.00 dBm" } },
     interpretationSource: { type: "rule" }
   });
-  assert.match(JSON.stringify(ruleDetail.content), /本地规则引擎直出/);
+  assert.doesNotMatch(JSON.stringify(ruleDetail.content), /本地规则引擎直出/);
 });
 
 test("抢修验收卡片备注把离线户拆成未恢复、断纤前就离线、无基线", () => {

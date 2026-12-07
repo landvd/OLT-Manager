@@ -44,7 +44,12 @@ export function onuSummaryFor(counts = {}) {
   ];
 }
 
-export function onuEmptyTextFor(filters = {}) {
+export const ALL_OLT_ID = "__ALL__";
+
+export function onuEmptyTextFor(filters = {}, { isAllOlt = false } = {}) {
   const hasInput = filters.search || filters.chassis || filters.slot || filters.pon;
+  if (isAllOlt && !hasInput) {
+    return "当前为所有 OLT，请输入搜索条件（姓名 / 地址 / 序列号 / LOID）后点击搜索，或切换为单台 OLT 查看整机列表。";
+  }
   return hasInput ? "没有匹配到 ONU，请确认地址、槽、板卡和 PON 口。" : "请输入地址，或选择槽、板卡和 PON 口后点击搜索。";
 }

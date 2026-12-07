@@ -33,7 +33,7 @@ function onuReadRequest(request) {
 
 function onuHistoryRequest(request) {
   return onuReadRequest(request) &&
-    (request.days === undefined || (Number.isInteger(request.days) && request.days >= 1 && request.days <= 7)) &&
+    (request.days === undefined || (Number.isInteger(request.days) && request.days >= 1 && request.days <= 30)) &&
     (request.limit === undefined || (Number.isInteger(request.limit) && request.limit >= 1 && request.limit <= 48));
 }
 
@@ -137,7 +137,7 @@ function validateOnuDetail(value) {
 function validateOnuHistory(value, request) {
   if (!value || value.oltId !== request.oltId ||
       !sameCoordinate(value.onu, request.coordinate, ["chassis", "board", "pon", "onuId"]) ||
-      !Number.isInteger(value.days) || value.days < 1 || value.days > 7 ||
+      !Number.isInteger(value.days) || value.days < 1 || value.days > 30 ||
       !Array.isArray(value.rows) || value.rows.length > 48 || !text(value.observedAt)) {
     invalid("invalid ONU history projection");
   }

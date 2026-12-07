@@ -156,10 +156,23 @@ test("逐户对比：只有一户变差判断为入户段，两户以上但未�
   assert.equal(fine.counts.normal, 5);
 });
 
-test("没有夜间采样时返回 no-baseline，整口离线返回 all-offline", () => {
+test("没有夜间采样时返回 no-baseline，整口离线返回 all-offline；断纤前本来就全离线的口不误报断纤", () => {
   assert.equal(comparePonRepair({ liveRows: [{ onuId: "1", phase: "online", rxPower: "-20" }], samples: [], today: "2026-10-09" }).status, "no-baseline");
   const samples = nightly("1", WEEK, { rx: -20 });
   assert.equal(comparePonRepair({ liveRows: [{ onuId: "1", phase: "offline" }], samples, today: "2026-10-09" }).status, "all-offline");
+  // 常年本来就全离线（offlineBefore）的口不误报 all-offline
+  const longOfflineSamples = [
+    ...nightly("1", WEEK, { phase: "offline", rx: null }),
+    ...nightly("2", WEEK, { phase: "offline", rx: null })
+  ];
+  const longOffline = comparePonRepair({
+    liveRows: [{ onuId: "1", phase: "offline" }, { onuId: "2", phase: "offline" }],
+    samples: longOfflineSamples,
+    today: "2026-10-09"
+  });
+  assert.equal(longOffline.status, "compared");
+  assert.equal(longOffline.counts.offlineBefore, 2);
+  assert.equal(longOffline.counts.notRecovered, 0);
 });
 
 test("汇总多个 PON 口的逐户对比结果", () => {

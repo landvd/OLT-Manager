@@ -105,6 +105,12 @@ export function selectBaselineNights(samples = [], { today, nights = BASELINE_NI
     const entry = byNight.get(night);
     return entry.total >= 2 && entry.offline / entry.total >= OUTAGE_NIGHT_RATIO;
   });
+  // 如果历史多晚采样（≥2 晚）全都是整口离线，说明该口本来就是常年全离线/停用口，
+  // 而不是某天突然断纤，不能把所有夜晚当断纤夜剔除导致退化成 no-baseline 再误报整口断纤。
+  if (ordered.length >= 2 && outageNights.length === ordered.length) {
+    const selected = ordered.slice(-nights);
+    return { nights: selected, outageNight: "", from: selected[0] || "", to: selected.at(-1) || "" };
+  }
   const outageSet = new Set(outageNights);
   const lastOutage = outageNights.at(-1) || "";
   // 只有当最近一次整口离线发生在近 3 天内（本次刚断纤/刚抢修完还在验收），才切掉其后的采样取“断纤前基线”；
@@ -220,8 +226,11 @@ export function comparePonRepair({ liveRows = [], samples = [], users = [], toda
   const comparable = counts.normal + counts.slight + counts.degraded;
   const pattern = repairPattern({ comparable, degraded: counts.degraded });
   const hasBaseline = window.nights.length > 0 && [...baselines.values()].some((item) => Number.isFinite(item.rxDbm) || item.offlineBefore);
+  // 只有断纤前原本有在线用户（或无基线可排除）且当前全部未恢复时才判整口断纤；
+  // 若所有离线户在断纤前就长期离线（offlineBefore）或均为掉电（powerOff），不误报整口断纤。
+  const isTrueAllOffline = counts.total > 0 && counts.recovered === 0 && (counts.notRecovered > 0 || counts.offlineUnknown > 0);
   return {
-    status: !hasBaseline ? "no-baseline" : counts.total === 0 ? "no-configured-data" : counts.recovered === 0 ? "all-offline" : "compared",
+    status: !hasBaseline ? "no-baseline" : counts.total === 0 ? "no-configured-data" : isTrueAllOffline ? "all-offline" : "compared",
     baselineFrom: window.from,
     baselineTo: window.to,
     baselineNights: window.nights.length,

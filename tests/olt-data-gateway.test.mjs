@@ -236,7 +236,7 @@ test("readOnuDetail fails closed for an OLT vendor without verified detail OIDs"
   assert.equal(reads, 0);
 });
 
-test("readOnuHistory is local, bounded to seven days and exact ONU scope", async () => {
+test("readOnuHistory is local, bounded to thirty days and exact ONU scope", async () => {
   const calls = [];
   const gateway = buildGateway({
     getOnuStatusHistory: async (request) => {
@@ -250,13 +250,13 @@ test("readOnuHistory is local, bounded to seven days and exact ONU scope", async
   const result = await gateway.readOnuHistory({
     oltId: "olt-a",
     coordinate: { chassis: "1", board: "2", pon: "3", onuId: "4" },
-    days: 30,
+    days: 60,
     limit: 200
   });
-  assert.equal(result.days, 7);
+  assert.equal(result.days, 30);
   assert.equal(result.rows.length, 48);
   assert.deepEqual(calls[0], {
-    oltId: "olt-a", chassis: "1", board: "2", pon: "3", onuId: "4", days: 7, limit: 48
+    oltId: "olt-a", chassis: "1", board: "2", pon: "3", onuId: "4", days: 30, limit: 48
   });
   await assert.rejects(() => gateway.readOnuHistory({
     oltId: "missing", coordinate: { chassis: "1", board: "2", pon: "3", onuId: "4" }
