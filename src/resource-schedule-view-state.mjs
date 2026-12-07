@@ -2,7 +2,10 @@ export const RESOURCE_SYNC_OPERATIONS = Object.freeze([
   { value: "network", label: "网管二期全量" },
   { value: "nmse", label: "一期 BOSS 增量" },
   { value: "merge", label: "手动合并" },
-  { value: "full", label: "二期全量 + 一期 BOSS 增量" }
+  { value: "full", label: "二期全量 + 一期 BOSS 增量" },
+  { value: "cloud-sync-db", label: "上传数据库到双岗" },
+  { value: "cloud-sync-logs", label: "上传日志到双岗" },
+  { value: "cloud-sync-all", label: "上传数据库与日志到双岗" }
 ]);
 
 const RESOURCE_SYNC_OPERATION_LABELS = Object.freeze(

@@ -176,7 +176,8 @@ export {
   recordConversationLog,
   getConversationLogs,
   getConversationLog,
-  getConversationLogsForExport
+  getConversationLogsForExport,
+  importConversationLogs
 } from "./db/conversation-logs.mjs";
 export {
   saveQuotaTemplate,

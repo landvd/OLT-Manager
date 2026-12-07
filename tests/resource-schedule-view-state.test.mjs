@@ -24,7 +24,10 @@ test("resource schedule view state preserves status and result labels", () => {
   assert.equal(resourceScheduleOperationText("nmse"), "一期 BOSS 增量");
   assert.equal(resourceScheduleOperationText("merge"), "手动合并");
   assert.equal(resourceScheduleOperationText("full"), "二期全量 + 一期 BOSS 增量");
-  assert.equal(RESOURCE_SYNC_OPERATIONS.length, 4);
+  assert.equal(resourceScheduleOperationText("cloud-sync-db"), "上传数据库到双岗");
+  assert.equal(resourceScheduleOperationText("cloud-sync-logs"), "上传日志到双岗");
+  assert.equal(resourceScheduleOperationText("cloud-sync-all"), "上传数据库与日志到双岗");
+  assert.equal(RESOURCE_SYNC_OPERATIONS.length, 7);
 });
 
 test("resource schedule payload disables repeat days for one-time tasks", () => {

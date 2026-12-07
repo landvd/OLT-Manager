@@ -91,7 +91,7 @@ import { createRemoteAccessRuntime } from "./remote-access-runtime.mjs";
 import { createRemoteHistorySession } from "./remote-history-session.mjs";
 import { handleResourceSyncRoutes } from "./resource-sync-routes.mjs";
 import { handleBackupRoutes } from "./backup-routes.mjs";
-import { handleCloudSyncRoutes } from "./cloud-sync-routes.mjs";
+import { handleCloudSyncRoutes, runCloudSyncUpload } from "./cloud-sync-routes.mjs";
 import { handleSnmpAdminRoutes } from "./snmp-admin-routes.mjs";
 import { handleResourceManagementRoutes } from "./resource-management-routes.mjs";
 import { handleMergedOnuRoutes } from "./merged-onu-routes.mjs";
@@ -238,6 +238,7 @@ const {
   getConversationLogs,
   getConversationLog,
   getConversationLogsForExport,
+  importConversationLogs,
   saveBossRecentInstalls,
   getBossRecentInstallKeys,
   getBossRecentInstalls,
@@ -547,7 +548,16 @@ const resourceSyncScheduler = createResourceSyncScheduler({
     network: ({ idempotencyKey }) => runMergedOnuSourceSync("network", { idempotencyKey }),
     nmse: ({ idempotencyKey }) => runMergedOnuSourceSync("nmse", { idempotencyKey }),
     merge: ({ idempotencyKey }) => runMergedOnuManualMerge({ idempotencyKey }),
-    full: ({ idempotencyKey }) => runMergedOnuSync({ idempotencyKey })
+    full: ({ idempotencyKey }) => runMergedOnuSync({ idempotencyKey }),
+    "cloud-sync-db": () => runCloudSyncUpload({
+      dataDir, appVersion, scope: "db", exportDatabaseBackup, getConversationLogs, getConversationLogsForExport
+    }),
+    "cloud-sync-logs": () => runCloudSyncUpload({
+      dataDir, appVersion, scope: "logs", exportDatabaseBackup, getConversationLogs, getConversationLogsForExport
+    }),
+    "cloud-sync-all": () => runCloudSyncUpload({
+      dataDir, appVersion, scope: "all", exportDatabaseBackup, getConversationLogs, getConversationLogsForExport
+    })
   },
   invalidateNmseSession: () => remoteSessionState.clearNmseSession(),
   invalidateOssSession: () => remoteSessionState.clearOssNgbSession()
@@ -1178,6 +1188,7 @@ async function handleApi(req, res, url) {
     restoreDatabaseBackup,
     getConversationLogs,
     getConversationLogsForExport,
+    importConversationLogs,
     clearRemoteSessions: () => {
       remoteSessionState.clearNmseSession();
       remoteSessionState.clearOssNgbSession();

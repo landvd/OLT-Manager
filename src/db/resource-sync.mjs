@@ -34,7 +34,7 @@ export async function createResourceSyncTask({ id, operation = "full", oltId = "
   const timestamp = String(runAt || "").trim();
   const intervalDays = Number(repeatDays);
   if (!taskId || !syncOperation || !timestamp) throw new Error("定时任务参数不完整。");
-  if (!["network", "nmse", "merge", "full"].includes(syncOperation)) throw new Error("同步类型无效。");
+  if (!["network", "nmse", "merge", "full", "cloud-sync-db", "cloud-sync-logs", "cloud-sync-all"].includes(syncOperation)) throw new Error("同步类型无效。");
   if (!Number.isInteger(intervalDays) || intervalDays < 0 || intervalDays > 365) throw new Error("重复间隔必须是 0-365 的整数天数。");
   await exec(`INSERT INTO resource_sync_tasks (id, operation, olt_id, run_at, repeat_days)
 VALUES (${sqlQuote(taskId)}, ${sqlQuote(syncOperation)}, ${sqlQuote(targetOltId)}, ${sqlQuote(timestamp)}, ${intervalDays});`);

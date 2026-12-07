@@ -100,16 +100,31 @@ export function saveCloudSyncConfig(dataDir, patch = {}) {
   return next;
 }
 
-export function packSyncBundle({ sqliteBuffer, logs = [], meta = {} } = {}) {
-  const dbBuf = Buffer.isBuffer(sqliteBuffer) ? sqliteBuffer : Buffer.from(sqliteBuffer || []);
+const VALID_SCOPES = new Set(["db", "logs", "all"]);
+
+function normalizeScope(scope, fallback = "all") {
+  const value = String(scope || fallback).trim().toLowerCase();
+  if (!VALID_SCOPES.has(value)) {
+    throw Object.assign(new Error("同步范围无效，仅支持 db、logs 或 all。"), { status: 400 });
+  }
+  return value;
+}
+
+export function packSyncBundle({ sqliteBuffer = Buffer.alloc(0), logs = [], meta = {}, scope = "all" } = {}) {
+  const safeScope = normalizeScope(scope, "all");
+  const dbBuf = safeScope === "logs"
+    ? Buffer.alloc(0)
+    : (Buffer.isBuffer(sqliteBuffer) ? sqliteBuffer : Buffer.from(sqliteBuffer || []));
+  const logList = safeScope === "db" ? [] : (Array.isArray(logs) ? logs : []);
   const headerPayload = {
     format: "olt-manager/cloud-sync/v1",
+    scope: safeScope,
     exportedAt: new Date().toISOString(),
     source: meta.source || `${process.platform}:${hostname()}`,
     version: String(meta.version || ""),
     dbSize: dbBuf.length,
-    logCount: Array.isArray(logs) ? logs.length : 0,
-    logs: Array.isArray(logs) ? logs : []
+    logCount: logList.length,
+    logs: logList
   };
   const headerBytes = Buffer.from(JSON.stringify(headerPayload), "utf8");
   const lenBuf = Buffer.alloc(4);
@@ -131,6 +146,7 @@ export function unpackSyncBundle(compressedBuffer) {
   const sqliteBuffer = raw.subarray(8 + headerLength);
   return {
     meta: {
+      scope: header.scope || "all",
       exportedAt: header.exportedAt || "",
       source: header.source || "",
       version: header.version || "",
@@ -187,7 +203,8 @@ export async function fetchCloudSyncMeta({ serverUrl, token, fetchImpl = fetch }
 export async function uploadCloudSyncSnapshot({
   serverUrl,
   token,
-  sqliteBuffer,
+  scope = "all",
+  sqliteBuffer = Buffer.alloc(0),
   logs = [],
   version = "",
   source = `${process.platform}:${hostname()}`,
@@ -195,20 +212,24 @@ export async function uploadCloudSyncSnapshot({
 } = {}) {
   const baseUrl = normalizeServerUrl(serverUrl);
   const authToken = String(token || "").trim();
+  const safeScope = normalizeScope(scope, "all");
   if (!baseUrl || !authToken) {
     throw Object.assign(new Error("请先填写同步服务器地址和同步口令。"), { status: 400 });
   }
-  const bundle = packSyncBundle({ sqliteBuffer, logs, meta: { version, source } });
+  const dbSize = safeScope === "logs" ? 0 : sqliteBuffer.length;
+  const logCount = safeScope === "db" ? 0 : (Array.isArray(logs) ? logs.length : 0);
+  const bundle = packSyncBundle({ sqliteBuffer, logs, scope: safeScope, meta: { version, source } });
   const encrypted = encryptSyncBundle(bundle, authToken);
-  const response = await fetchImpl(`${baseUrl}/sync/upload`, {
+  const query = safeScope === "all" ? "" : `?scope=${encodeURIComponent(safeScope)}`;
+  const response = await fetchImpl(`${baseUrl}/sync/upload${query}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${authToken}`,
       "Content-Type": "application/octet-stream",
       "X-Sync-Source": String(source).slice(0, 80),
       "X-Sync-Version": String(version).slice(0, 32),
-      "X-Sync-Db-Size": String(sqliteBuffer.length),
-      "X-Sync-Log-Count": String(Array.isArray(logs) ? logs.length : 0)
+      "X-Sync-Db-Size": String(dbSize),
+      "X-Sync-Log-Count": String(logCount)
     },
     body: encrypted,
     signal: AbortSignal.timeout(120000)
@@ -218,23 +239,34 @@ export async function uploadCloudSyncSnapshot({
   if (!response.ok) throw Object.assign(new Error(data.error || `上传失败（HTTP ${response.status}）`), { status: response.status });
   return {
     ...data,
+    scope: safeScope,
     encryptedSize: encrypted.length,
-    dbSize: sqliteBuffer.length,
-    logCount: Array.isArray(logs) ? logs.length : 0
+    dbSize,
+    logCount
   };
 }
 
-export async function downloadCloudSyncSnapshot({ serverUrl, token, fetchImpl = fetch } = {}) {
+export async function downloadCloudSyncSnapshot({ serverUrl, token, scope = "all", fallbackToAll = true, fetchImpl = fetch } = {}) {
   const baseUrl = normalizeServerUrl(serverUrl);
   const authToken = String(token || "").trim();
+  const safeScope = normalizeScope(scope, "all");
   if (!baseUrl || !authToken) {
     throw Object.assign(new Error("请先填写同步服务器地址和同步口令。"), { status: 400 });
   }
-  const response = await fetchImpl(`${baseUrl}/sync/download`, {
+  const query = safeScope === "all" ? "" : `?scope=${encodeURIComponent(safeScope)}`;
+  let response = await fetchImpl(`${baseUrl}/sync/download${query}`, {
     method: "GET",
     headers: { Authorization: `Bearer ${authToken}` },
     signal: AbortSignal.timeout(120000)
   });
+  // 兼容：若请求单独 db/logs 槽位尚无文件，可回退到旧版合并包 latest.enc
+  if (response.status === 404 && safeScope !== "all" && fallbackToAll) {
+    response = await fetchImpl(`${baseUrl}/sync/download`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${authToken}` },
+      signal: AbortSignal.timeout(120000)
+    });
+  }
   if (response.status === 401) throw Object.assign(new Error("同步口令不正确，下载被拒绝。"), { status: 401 });
   if (response.status === 404) throw Object.assign(new Error("双岗服务器上还没有已上传的同步快照。"), { status: 404 });
   if (!response.ok) {

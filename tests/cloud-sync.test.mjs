@@ -30,6 +30,14 @@ test("云同步打包、AES-256-GCM 加密与解包往返一致，错误口令�
   assert.deepEqual(unpacked.logs, logs);
   assert.equal(unpacked.meta.version, "1.3.47");
   assert.equal(unpacked.meta.source, "win32:TEST");
+
+  // 单独打包 logs 时不夹带数据库字节，单独打包 db 时不夹带日志数组
+  const logsOnly = unpackSyncBundle(packSyncBundle({ sqliteBuffer, logs, scope: "logs" }));
+  assert.equal(logsOnly.sqliteBuffer.length, 0);
+  assert.deepEqual(logsOnly.logs, logs);
+  const dbOnly = unpackSyncBundle(packSyncBundle({ sqliteBuffer, logs, scope: "db" }));
+  assert.equal(dbOnly.sqliteBuffer.equals(sqliteBuffer), true);
+  assert.deepEqual(dbOnly.logs, []);
 });
 
 test("云同步配置读写与脱敏、上传与下载 SHA-256 校验正常工作", async () => {

@@ -10,7 +10,7 @@
         </div>
       </template>
       <div class="muted data-package-tip">
-        <p>在 <strong>Windows</strong> 点「上传」即可把热备数据库和飞书对话日志经 AES-256 加密上传到双岗服务器；在 <strong>Mac</strong> 点「拉取」即可一键同步到本地，AI 端也可直接拉取双岗最新日志分析。</p>
+        <p><strong>数据库</strong>和<strong>对话日志</strong>独立上传/拉取（AES-256 端到端加密），互不干扰；也支持在「定时任务」页配置每天自动上传到双岗。</p>
       </div>
       <div class="sync-form-row">
         <el-input v-model="cloudSync.serverUrl" placeholder="双岗同步地址，例如 http://your-sync-server:8089" class="sync-url-input" />
@@ -24,19 +24,29 @@
         <el-button :loading="cloudSync.saving" @click="saveCloudSyncConfig">保存配置</el-button>
         <el-button :loading="cloudSync.checking" :disabled="!cloudSync.configured" @click="refreshCloudSyncMeta">检查状态</el-button>
       </div>
-      <div v-if="cloudSync.remote && cloudSync.remote.exists" class="sync-meta-bar muted">
-        双岗最新快照：<strong>{{ localTime(cloudSync.remote.updatedAt) }}</strong>
-        · 来源 {{ cloudSync.remote.source || "未知" }}
-        · 版本 {{ cloudSync.remote.version || "-" }}
-        · 数据库 {{ formatMb(cloudSync.remote.dbSize) }}
-        · 对话日志 {{ cloudSync.remote.logCount || 0 }} 条
-      </div>
-      <div v-else-if="cloudSync.configured && cloudSync.checked" class="sync-meta-bar muted">
-        双岗服务器连接正常，当前还没有已上传的同步快照。
-      </div>
-      <div class="toolbar" style="margin-top: 12px">
-        <el-button type="primary" :loading="cloudSync.uploading" :disabled="!cloudSync.configured" @click="uploadCloudSync">上传数据库与日志到双岗</el-button>
-        <el-button type="warning" :loading="cloudSync.pulling" :disabled="!cloudSync.configured" @click="pullCloudSync">从双岗拉取数据库与日志</el-button>
+      <div class="sync-split-grid">
+        <div class="sync-slot-box">
+          <div class="sync-slot-title">数据库（SQLite 完整热备）</div>
+          <div v-if="remoteDbMeta.exists" class="sync-slot-meta muted">
+            最新：<strong>{{ localTime(remoteDbMeta.updatedAt) }}</strong> · {{ formatMb(remoteDbMeta.dbSize) }} · {{ remoteDbMeta.source || "未知" }}
+          </div>
+          <div v-else class="sync-slot-meta muted">双岗暂无独立数据库快照</div>
+          <div class="toolbar">
+            <el-button type="primary" :loading="cloudSync.uploadingDb" :disabled="!cloudSync.configured" @click="uploadCloudSync('db')">上传数据库到双岗</el-button>
+            <el-button type="warning" :loading="cloudSync.pullingDb" :disabled="!cloudSync.configured" @click="pullCloudSync('db')">从双岗拉取数据库</el-button>
+          </div>
+        </div>
+        <div class="sync-slot-box">
+          <div class="sync-slot-title">飞书对话日志（轻量秒传）</div>
+          <div v-if="remoteLogsMeta.exists" class="sync-slot-meta muted">
+            最新：<strong>{{ localTime(remoteLogsMeta.updatedAt) }}</strong> · {{ remoteLogsMeta.logCount || 0 }} 条 · {{ remoteLogsMeta.source || "未知" }}
+          </div>
+          <div v-else class="sync-slot-meta muted">双岗暂无独立日志快照</div>
+          <div class="toolbar">
+            <el-button type="primary" :loading="cloudSync.uploadingLogs" :disabled="!cloudSync.configured" @click="uploadCloudSync('logs')">上传日志到双岗</el-button>
+            <el-button :loading="cloudSync.pullingLogs" :disabled="!cloudSync.configured" @click="pullCloudSync('logs')">从双岗拉取日志</el-button>
+          </div>
+        </div>
       </div>
     </el-card>
 
@@ -132,8 +142,20 @@ export default {
       remote: null,
       saving: false,
       checking: false,
-      uploading: false,
-      pulling: false
+      uploadingDb: false,
+      uploadingLogs: false,
+      pullingDb: false,
+      pullingLogs: false
+    });
+    const remoteDbMeta = computed(() => {
+      if (cloudSync.remote?.db?.exists) return cloudSync.remote.db;
+      if (cloudSync.remote?.exists && cloudSync.remote?.dbSize > 0) return cloudSync.remote;
+      return { exists: false };
+    });
+    const remoteLogsMeta = computed(() => {
+      if (cloudSync.remote?.logs?.exists) return cloudSync.remote.logs;
+      if (cloudSync.remote?.exists && cloudSync.remote?.logCount > 0) return cloudSync.remote;
+      return { exists: false };
     });
 
     function formatMb(bytes) {
@@ -202,37 +224,57 @@ export default {
       }
     }
 
-    async function uploadCloudSync() {
-      cloudSync.uploading = true;
+    async function uploadCloudSync(scope = "db") {
+      const loadingKey = scope === "logs" ? "uploadingLogs" : "uploadingDb";
+      cloudSync[loadingKey] = true;
       try {
-        const data = await cloudSyncFetch("/api/admin/cloud-sync/upload", { method: "POST" });
+        const data = await cloudSyncFetch("/api/admin/cloud-sync/upload", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope })
+        });
         applyCloudSyncConfig(data.config);
         const res = data.result || {};
-        ElMessage.success(`已加密上传到双岗（数据库 ${formatMb(res.dbSize)}，对话日志 ${res.logCount || 0} 条）`);
+        ElMessage.success(scope === "logs"
+          ? `已加密上传对话日志到双岗（共 ${res.logCount || 0} 条）`
+          : `已加密上传数据库到双岗（${formatMb(res.dbSize)}）`);
         await refreshCloudSyncMeta({ quiet: true });
       } catch (error) {
         ElMessage.error(error.message || "上传到双岗失败");
       } finally {
-        cloudSync.uploading = false;
+        cloudSync[loadingKey] = false;
       }
     }
 
-    async function pullCloudSync() {
+    async function pullCloudSync(scope = "db") {
+      const loadingKey = scope === "logs" ? "pullingLogs" : "pullingDb";
       try {
-        await ElMessageBox.confirm(
-          "将从双岗服务器拉取最新数据库和对话日志并覆盖本机数据库（覆盖前本机会自动留一份备份）。确认继续？",
-          "确认从双岗同步到本地",
-          { type: "warning", confirmButtonText: "确认拉取并覆盖" }
-        );
-        cloudSync.pulling = true;
-        const data = await cloudSyncFetch("/api/admin/cloud-sync/pull", { method: "POST" });
+        if (scope === "db") {
+          await ElMessageBox.confirm(
+            "将从双岗服务器拉取最新数据库并覆盖本机数据库（覆盖前本机会自动留一份备份）。确认继续？",
+            "确认从双岗拉取数据库",
+            { type: "warning", confirmButtonText: "确认拉取并覆盖" }
+          );
+        }
+        cloudSync[loadingKey] = true;
+        const data = await cloudSyncFetch("/api/admin/cloud-sync/pull", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope })
+        });
         applyCloudSyncConfig(data.config);
-        ElMessage.success(`已同步双岗数据（对话日志 ${data.meta?.logCount || 0} 条），正在刷新页面`);
-        window.setTimeout(() => window.location.reload(), 600);
+        if (scope === "logs") {
+          const inserted = data.importedLogs?.inserted ?? 0;
+          const total = data.meta?.logCount ?? 0;
+          ElMessage.success(`已拉取双岗对话日志（共 ${total} 条，新增入库 ${inserted} 条），不影响本机业务资料`);
+        } else {
+          ElMessage.success("已同步双岗数据库到本地，正在刷新页面");
+          window.setTimeout(() => window.location.reload(), 600);
+        }
       } catch (error) {
         if (error !== "cancel" && error !== "close") ElMessage.error(error.message || "从双岗拉取失败");
       } finally {
-        cloudSync.pulling = false;
+        cloudSync[loadingKey] = false;
       }
     }
 
@@ -373,7 +415,7 @@ export default {
       }
     }
 
-    return { ...ctx, DATA_PACKAGE_OPTIONS, TABLE_NAMES, cloudSync, formatMb, saveCloudSyncConfig, refreshCloudSyncMeta, uploadCloudSync, pullCloudSync,
+    return { ...ctx, DATA_PACKAGE_OPTIONS, TABLE_NAMES, cloudSync, remoteDbMeta, remoteLogsMeta, formatMb, saveCloudSyncConfig, refreshCloudSyncMeta, uploadCloudSync, pullCloudSync,
       dataPackage, dataPackageRows, toggleCategory, platformName, localTime,
       exportProjectBackup, triggerProjectRestore, restoreProjectBackup, exportDataPackage, triggerDataPackageImport, inspectDataPackageFile, importDataPackage };
   }
@@ -388,5 +430,8 @@ export default {
 .sync-form-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .sync-url-input { flex: 1 1 260px; }
 .sync-token-input { flex: 1 1 220px; }
-.sync-meta-bar { margin-top: 10px; font-size: 13px; }
+.sync-split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 14px; }
+.sync-slot-box { border: 1px solid var(--el-border-color-lighter); border-radius: 8px; padding: 12px 14px; background: var(--el-fill-color-blank); }
+.sync-slot-title { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.sync-slot-meta { font-size: 12px; margin-bottom: 10px; min-height: 18px; }
 </style>

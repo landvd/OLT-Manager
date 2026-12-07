@@ -6,7 +6,7 @@ const CREDENTIAL_BLOCKED_CODES = new Set([
   "RESOURCE_CREDENTIAL_REQUIRED"
 ]);
 
-const RESOURCE_SYNC_OPERATIONS = new Set(["network", "nmse", "merge", "full"]);
+const RESOURCE_SYNC_OPERATIONS = new Set(["network", "nmse", "merge", "full", "cloud-sync-db", "cloud-sync-logs", "cloud-sync-all"]);
 
 export function createResourceSyncScheduler({
   getTasks,
@@ -78,7 +78,7 @@ export function createResourceSyncScheduler({
     } catch (error) {
       if (error.status === 401) {
         if (task.operation === "network" || task.operation === "full") invalidateOssSession();
-        if (task.operation !== "network") invalidateNmseSession();
+        if (task.operation === "nmse" || task.operation === "merge" || task.operation === "full") invalidateNmseSession();
       }
       const credentialBlocked = CREDENTIAL_BLOCKED_CODES.has(error.code);
       const next = nextRunAt(task);

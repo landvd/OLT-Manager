@@ -114,3 +114,49 @@ export async function getConversationLogsForExport(ids = []) {
 ORDER BY id LIMIT 1000;`);
   return rows.map((row) => mapLog(row, { full: true }));
 }
+
+/** 增量导入同步下来的对话日志：按时间+通道+请求ID+输入内容去重，不覆盖已有记录。 */
+export async function importConversationLogs(entries = []) {
+  if (!Array.isArray(entries) || !entries.length) return { inserted: 0, skipped: 0 };
+  const statements = [];
+  for (const entry of entries.slice(0, 500)) {
+    const channel = CHANNELS.has(entry?.channel) ? entry.channel : "pi-other";
+    const occurredAt = String(entry?.occurredAt || "").trim();
+    if (!occurredAt) continue;
+    const requestId = clip(entry?.requestId, 200);
+    const input = clip(entry?.input, 2000);
+    const trace = Array.isArray(entry?.trace) ? entry.trace.slice(0, 40) : [];
+    const values = [
+      occurredAt,
+      channel,
+      requestId,
+      clip(entry?.openId, 100),
+      clip(entry?.userName, 64),
+      clip(entry?.chatId, 100),
+      clip(entry?.chatType, 20),
+      clip(entry?.conversationKey, 200),
+      input,
+      clip(entry?.interpretation, 500),
+      clip(entry?.replyKind, 64),
+      clip(entry?.replyText, 12000),
+      clip(JSON.stringify(trace), 60000),
+      clip(entry?.source, 64),
+      clip(entry?.error, 2000)
+    ].map(sqlQuote);
+    const durationMs = Math.max(0, Math.round(Number(entry?.durationMs) || 0));
+    statements.push(`INSERT INTO conversation_logs (occurred_at, channel, request_id, open_id, user_name, chat_id, chat_type, conversation_key,
+  input, interpretation, reply_kind, reply_text, trace_json, source, error, duration_ms)
+SELECT ${values.join(", ")}, ${durationMs}
+WHERE NOT EXISTS (
+  SELECT 1 FROM conversation_logs
+  WHERE occurred_at = ${sqlQuote(occurredAt)} AND channel = ${sqlQuote(channel)}
+    AND request_id = ${sqlQuote(requestId)} AND input = ${sqlQuote(input)}
+);`);
+  }
+  if (!statements.length) return { inserted: 0, skipped: entries.length };
+  const [before] = await query("SELECT count(*) AS total FROM conversation_logs;");
+  await exec(`BEGIN;\n${statements.join("\n")}\nCOMMIT;`);
+  const [after] = await query("SELECT count(*) AS total FROM conversation_logs;");
+  const inserted = Math.max(0, Number(after?.total || 0) - Number(before?.total || 0));
+  return { inserted, skipped: Math.max(0, statements.length - inserted) };
+}

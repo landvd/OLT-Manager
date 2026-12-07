@@ -1,4 +1,4 @@
-const RESOURCE_SYNC_OPERATIONS = new Set(["network", "nmse", "merge", "full"]);
+const RESOURCE_SYNC_OPERATIONS = new Set(["network", "nmse", "merge", "full", "cloud-sync-db", "cloud-sync-logs", "cloud-sync-all"]);
 
 export async function handleResourceSyncRoutes(req, res, url, {
   getResourceSyncTasks,

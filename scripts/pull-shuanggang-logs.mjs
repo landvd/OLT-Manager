@@ -22,8 +22,9 @@ let snapshot = null;
 let lastError = null;
 for (const url of urls) {
   try {
-    snapshot = await downloadCloudSyncSnapshot({ serverUrl: url, token: cfg.token });
-    console.log(`已从 ${url} 拉取并解密最新同步包（上传时间：${snapshot.updatedAt}，来源：${snapshot.meta.source || "-"}，版本：${snapshot.meta.version || "-"}）`);
+    // 优先拉取轻量日志槽位（scope=logs），如尚无独立日志包则自动回退到合并包
+    snapshot = await downloadCloudSyncSnapshot({ serverUrl: url, token: cfg.token, scope: "logs", fallbackToAll: true });
+    console.log(`已从 ${url} 拉取并解密最新日志包（上传时间：${snapshot.updatedAt}，来源：${snapshot.meta.source || "-"}，版本：${snapshot.meta.version || "-"}）`);
     break;
   } catch (error) {
     lastError = error;
